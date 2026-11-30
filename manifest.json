@@ -1,0 +1,17 @@
+{
+  "name": "Dinger Lab",
+  "short_name": "Dinger Lab",
+  "description": "Tee & live-swing launch monitor — crack the bat, fly the ball into any ballpark.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b1220",
+  "theme_color": "#0b1220",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='192' height='192'%3E%3Crect width='192' height='192' rx='40' fill='%2313274f'/%3E%3Ctext x='96' y='132' font-size='120' text-anchor='middle'%3E%E2%9A%BE%EF%B8%8F%3C/text%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml"
+    }
+  ]
+}
