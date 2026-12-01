@@ -494,9 +494,9 @@ function deletePlayer(id) {
 function escapeHtml(s) { return s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 
 const DETECT_MODES = [
-  { key: "fusion", emoji: "⚡", name: "See + Hear (AI fusion)", desc: "Most accurate — camera measures the swing, mic nails contact" },
-  { key: "vision", emoji: "👁️", name: "Vision only (AI)", desc: "Camera tracks swing path, speed & attack angle" },
-  { key: "sound", emoji: "🔊", name: "Sound only", desc: "Listens for the crack of the bat — works in any light" },
+  { key: "fusion", emoji: "⚡", name: "See + Hear — RECOMMENDED", desc: "Only counts a hit when the camera sees a real swing AND the mic hears the crack. Rejects bumps & background motion." },
+  { key: "sound", emoji: "🔊", name: "Sound only", desc: "Listens for the crack of the bat — simplest, works in any light." },
+  { key: "vision", emoji: "👁️", name: "Vision only (experimental)", desc: "Camera-triggered. Can false-trigger on movement — best for seeing the swing-tracking in action." },
 ];
 function renderModeList() {
   const wrap = $("#modeList");
@@ -572,13 +572,19 @@ async function startGame() {
         state.lastPath = { buf, cw, ch };
         if (state.mode === "frame") renderFrameHUD();
       };
-      // In fusion the MIC is the trigger (precise contact) and vision supplies
-      // the kinematics via snapshot(); in vision-only, vision triggers itself.
+      // readiness gate: don't accept a swing until the scene has settled
+      state.vision.onReady = (ready) => {
+        if (state.mode === "frame" && !_statusTimer) {
+          $("#sensorStatus").textContent = ready ? statusText(mode) : "🧍 Get set — hold still…";
+        }
+      };
+      // In fusion the MIC triggers and vision must confirm (snapshotIfSwing);
+      // in vision-only, vision triggers itself once ready.
       state.vision.onSwing = (k) => onVisionSwing(k);
       state.vision.start();
       if (mode === "vision") state.vision.arm(); else state.vision.disarm();
     }
-    $("#sensorStatus").textContent = statusText(mode);
+    $("#sensorStatus").textContent = useVision ? "🧍 Get set — hold still…" : statusText(mode);
   } catch (e) {
     state.sensorOn = false;
     $("#sensorStatus").textContent = "📷 Camera/mic off — use the SWING button";
@@ -597,12 +603,35 @@ function onCrack(peak) {
   if (state.mode !== "frame") return;
   const player = currentPlayer();
   const park = BALLPARKS[state.parkKey];
-  let vision = null;
-  if (state.vision && state.detectMode === "fusion") {
-    vision = state.vision.snapshot();   // "how" from the camera
-    state.vision.disarm();
+
+  if (state.detectMode === "fusion") {
+    // Require BOTH: the mic heard a crack AND the camera just saw a real swing.
+    const vision = state.vision ? state.vision.snapshotIfSwing() : null;
+    if (!vision) {
+      // noise without a matching swing → ignore it and keep listening
+      flashStatus("👀 heard a sound, but no swing — ignored");
+      if (state.sensor) state.sensor.arm();
+      return;
+    }
+    playFlight(computeHit(player, park, { peak, vision }));
+    return;
   }
-  playFlight(computeHit(player, park, vision ? { peak, vision } : { peak }));
+  // sound-only
+  playFlight(computeHit(player, park, { peak }));
+}
+
+let _statusTimer = null;
+function flashStatus(msg) {
+  const el = $("#sensorStatus");
+  el.textContent = msg;
+  if (_statusTimer) clearTimeout(_statusTimer);
+  _statusTimer = setTimeout(() => {
+    if (state.mode === "frame") el.textContent = sensorReadyText();
+  }, 1600);
+}
+function sensorReadyText() {
+  if (state.vision && !state.vision.ready) return "🧍 Get set — hold still…";
+  return statusText(state.detectMode);
 }
 
 function onVisionSwing(k) {
@@ -661,6 +690,7 @@ function boot() {
   loadProfiles();
   state.playerId = localStorage.getItem(LS_LAST) || state.profiles[0]?.id || null;
   state.detectMode = localStorage.getItem("dinger_mode") || "fusion";
+  if (!DETECT_MODES.some(m => m.key === state.detectMode)) state.detectMode = "fusion";
   renderPlayerList();
   renderModeList();
   renderParkList();
