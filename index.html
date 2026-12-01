@@ -41,7 +41,12 @@
     </div>
 
     <div class="panel">
-      <h2>2. Choose your ballpark</h2>
+      <h2>2. How should it read the swing?</h2>
+      <div id="modeList" class="park-list"></div>
+    </div>
+
+    <div class="panel">
+      <h2>3. Choose your ballpark</h2>
       <div id="parkList" class="park-list"></div>
     </div>
 
@@ -88,6 +93,10 @@
         <div><span id="resLA">—</span><label>Launch</label></div>
         <div><span id="resGrade" class="grade">—</span><label>Contact</label></div>
       </div>
+      <div id="resRow2" class="res-row res-row2" style="display:none">
+        <div><span id="resBat">—</span><label>Bat Speed</label></div>
+        <div><span id="resAttack">—</span><label>Attack ∠</label></div>
+      </div>
     </div>
 
     <!-- swing button -->
@@ -97,6 +106,7 @@
   <script src="js/ballparks.js"></script>
   <script src="js/physics.js"></script>
   <script src="js/detector.js"></script>
+  <script src="js/vision.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>
