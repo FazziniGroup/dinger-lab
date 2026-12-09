@@ -283,6 +283,16 @@ class Stadium {
     return `rgb(${r},${gr},${b})`;
   }
   _rnd(i) { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
+  _roundRect(g, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r);
+    g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r);
+    g.arcTo(x, y, x + w, y, r);
+    g.closePath();
+  }
   _world(dist, aDeg, y = 0) {
     const r = aDeg * Math.PI / 180;
     return { x: dist * Math.cos(r), z: dist * Math.sin(r), y };
@@ -339,21 +349,35 @@ class Stadium {
     // batter's eye (dark center panel)
     const eyeW = W*0.2, eyeX = W/2 - eyeW/2;
     g.fillStyle = "#15321a"; g.fillRect(eyeX, top, eyeW, bh);
-    // crowd speckle (deterministic so it never flickers)
-    const cols = ["#e9dcc4","#d15b5b","#4f7fc9","#e0cb55","#5fae63","#dd8f4f","#c7c7cf"];
-    const nCols = Math.floor(W / 11), nRows = 6;
-    g.globalAlpha = 0.85;
+    // --- stadium seating: tiered rows of molded seats with aisles ---
+    const seatCols = ["#1f4f86", "#1a3f6e", "#245a97", "#2b4a2b"]; // stadium blue/green seat sections
+    const nRows = 7;
+    const rowH = bh / nRows;
     for (let r = 0; r < nRows; r++) {
-      for (let c = 0; c < nCols; c++) {
-        const idx = r*nCols + c;
-        const x = (c + this._rnd(idx)) * (W / nCols);
-        if (x > eyeX - 3 && x < eyeX + eyeW + 3) continue;
-        const y = top + (r + 0.5 + (this._rnd(idx + 7777) - 0.5)*0.7) * (bh / nRows);
-        g.fillStyle = cols[idx % cols.length];
-        g.beginPath(); g.arc(x, y, 1.6, 0, Math.PI*2); g.fill();
+      // perspective: back rows (top) are smaller & tighter than front rows
+      const depth = r / (nRows - 1);            // 0 = back, 1 = front
+      const seatW = 7 + depth * 4;              // 7..11 px
+      const gap = 1 + depth * 0.8;
+      const stepX = seatW + gap;
+      const seatH = rowH * (0.52 + depth * 0.18);
+      const yRow = top + r * rowH + (rowH - seatH) / 2;
+      const sectionColor = seatCols[r % seatCols.length];
+      for (let x = 2; x < W; x += stepX) {
+        // aisles: skip a seat every ~14 to carve vertical walkways
+        if (Math.floor((x / stepX)) % 14 === 13) continue;
+        // leave the batter's eye clear
+        if (x + seatW > eyeX - 2 && x < eyeX + eyeW + 2) continue;
+        // seat back
+        g.fillStyle = sectionColor;
+        this._roundRect(g, x, yRow, seatW, seatH, 2); g.fill();
+        // seat highlight (occupant / sheen) on the upper portion
+        g.fillStyle = "rgba(255,255,255,0.14)";
+        g.fillRect(x + 1, yRow + 1, seatW - 2, seatH * 0.34);
       }
+      // row shelf shadow for separation between tiers
+      g.fillStyle = "rgba(0,0,0,0.28)";
+      g.fillRect(0, top + r * rowH + rowH - 1.5, W, 1.5);
     }
-    g.globalAlpha = 1;
     g.fillStyle = "rgba(255,255,255,0.08)"; g.fillRect(0, top, W, 3); // facade cap
     g.restore();
     this._drawLightTower(g, W*0.17, top);
