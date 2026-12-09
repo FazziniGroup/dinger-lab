@@ -224,98 +224,321 @@ class Stadium {
     }
   }
 
+  // The stadium is static per park+size, so render it once to an offscreen
+  // canvas and just blit it every frame — cheap, and lets us pile on detail.
   drawStadium(park) {
-    const { ctx, W, H, horizon } = this;
-    // sky
-    const sky = ctx.createLinearGradient(0, 0, 0, horizon);
-    sky.addColorStop(0, park.sky[0]); sky.addColorStop(1, park.sky[1]);
-    ctx.fillStyle = sky; ctx.fillRect(0, 0, W, horizon);
-    // grass fills everything below horizon
-    ctx.fillStyle = park.grass; ctx.fillRect(0, horizon, W, H - horizon);
-
-    // foul territory shading + infield dirt (near home)
-    this._drawDirt(park);
-    this._drawFoulLines(park);
-    this._drawWall(park);
-    this._drawDistanceMarkers(park);
+    const { ctx, W, H } = this;
+    ctx.drawImage(this._bg(park), 0, 0, W, H);
   }
 
-  _drawDirt(park) {
-    const { ctx } = this;
-    // a dirt circle around home plate projected
-    ctx.fillStyle = park.dirt;
-    const pts = [];
-    for (let a = -90; a <= 90; a += 10) {
-      const rad = a * Math.PI / 180;
-      pts.push({ x: 13 * Math.cos(rad), z: 13 * Math.sin(rad), y: 0 });
-    }
-    ctx.beginPath();
+  _bg(park) {
+    const key = park.name + "|" + Math.round(this.W) + "x" + Math.round(this.H);
+    if (this._bgKey === key && this._bgCanvas) return this._bgCanvas;
+    const dpr = window.devicePixelRatio || 1;
+    const c = this._bgCanvas || document.createElement("canvas");
+    c.width = this.W * dpr; c.height = this.H * dpr;
+    const g = c.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, this.W, this.H);
+    this._renderScene(g, park);
+    this._bgCanvas = c; this._bgKey = key;
+    return c;
+  }
+
+  _renderScene(g, park) {
+    const { W, H, horizon } = this;
+    // --- sky ---
+    const sky = g.createLinearGradient(0, 0, 0, horizon + 4);
+    sky.addColorStop(0, park.sky[0]);
+    sky.addColorStop(1, park.sky[1]);
+    g.fillStyle = sky; g.fillRect(0, 0, W, horizon + 4);
+    this._drawSun(g);
+    this._drawClouds(g);
+    this._drawStands(g, park);
+    // --- grass base (this is the foul-territory tone) ---
+    const grass = g.createLinearGradient(0, horizon, 0, H);
+    grass.addColorStop(0, this._shade(park.grass, -16));
+    grass.addColorStop(1, this._shade(park.grass, 8));
+    g.fillStyle = grass; g.fillRect(0, horizon, W, H - horizon);
+    // --- fair field + markings ---
+    this._drawStripes(g, park);
+    this._drawWarningTrack(g, park);
+    this._drawInfield(g, park);
+    this._drawFoulLines(g, park);
+    this._drawWall(g, park);
+    this._drawFoulPoles(g, park);
+    this._drawDistanceMarkers(g, park);
+  }
+
+  /* ---------- color + geometry helpers ---------- */
+  _shade(hex, pct) {
+    const h = hex.replace("#", "");
+    const full = h.length === 3 ? h.split("").map(c => c + c).join("") : h;
+    const num = parseInt(full, 16);
+    let r = (num >> 16) & 255, gr = (num >> 8) & 255, b = num & 255;
+    const t = pct < 0 ? 0 : 255, p = Math.abs(pct) / 100;
+    r = Math.round((t - r) * p) + r;
+    gr = Math.round((t - gr) * p) + gr;
+    b = Math.round((t - b) * p) + b;
+    return `rgb(${r},${gr},${b})`;
+  }
+  _rnd(i) { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
+  _world(dist, aDeg, y = 0) {
+    const r = aDeg * Math.PI / 180;
+    return { x: dist * Math.cos(r), z: dist * Math.sin(r), y };
+  }
+  _poly(g, pts, close = true) {
     let started = false;
     for (const p of pts) {
       const s = this.project(p); if (!s) continue;
-      if (!started) { ctx.moveTo(s.x, s.y); started = true; } else ctx.lineTo(s.x, s.y);
+      if (!started) { g.moveTo(s.x, s.y); started = true; } else g.lineTo(s.x, s.y);
     }
-    const home = this.project({ x: 0, y: 0, z: 0 });
-    if (home) ctx.lineTo(home.x, home.y);
-    ctx.closePath(); ctx.fill();
+    if (close && started) g.closePath();
+    return started;
   }
 
-  _drawFoulLines(park) {
-    const { ctx } = this;
-    ctx.strokeStyle = "rgba(255,255,255,0.85)";
-    ctx.lineWidth = 3;
+  /* ---------- sky dressing ---------- */
+  _drawSun(g) {
+    const { W, horizon } = this;
+    const sx = W * 0.8, sy = horizon * 0.34, rad = Math.min(this.W, this.H) * 0.3;
+    const rg = g.createRadialGradient(sx, sy, 0, sx, sy, rad);
+    rg.addColorStop(0, "rgba(255,252,230,0.95)");
+    rg.addColorStop(0.3, "rgba(255,246,205,0.4)");
+    rg.addColorStop(1, "rgba(255,246,205,0)");
+    g.fillStyle = rg; g.fillRect(0, 0, W, horizon + 4);
+  }
+  _drawClouds(g) {
+    const { W, horizon } = this;
+    const puff = (cx, cy, s) => {
+      g.save(); g.fillStyle = "rgba(255,255,255,0.9)";
+      [[0,0,1],[0.95,0.12,0.78],[-0.95,0.12,0.72],[0.45,-0.32,0.68],[-0.4,-0.26,0.6]]
+        .forEach(([dx,dy,r]) => { g.beginPath(); g.ellipse(cx+dx*s, cy+dy*s, r*s, r*s*0.62, 0, 0, Math.PI*2); g.fill(); });
+      g.restore();
+    };
+    puff(W*0.22, horizon*0.3, W*0.055);
+    puff(W*0.64, horizon*0.17, W*0.065);
+    puff(W*0.92, horizon*0.46, W*0.045);
+  }
+
+  /* ---------- the stadium bowl behind the outfield ---------- */
+  _drawStands(g, park) {
+    const { W, H, horizon } = this;
+    const cf = fenceAt(park, 0);
+    const wt = this.project(this._world(cf.dist, 0, cf.height));
+    const wallY = wt ? wt.y : horizon;
+    const bot = wallY + 4;
+    const top = Math.max(2, bot - H * 0.17);
+    const bh = bot - top;
+    g.save();
+    g.beginPath(); g.rect(0, top, W, bh); g.clip();
+    const bowl = g.createLinearGradient(0, top, 0, bot);
+    bowl.addColorStop(0, "#333a47"); bowl.addColorStop(1, "#1b1f29");
+    g.fillStyle = bowl; g.fillRect(0, top, W, bh);
+    g.strokeStyle = "rgba(255,255,255,0.07)"; g.lineWidth = 1;
+    for (let i = 1; i < 4; i++) { const y = top + bh*i/4; g.beginPath(); g.moveTo(0,y); g.lineTo(W,y); g.stroke(); }
+    // batter's eye (dark center panel)
+    const eyeW = W*0.2, eyeX = W/2 - eyeW/2;
+    g.fillStyle = "#15321a"; g.fillRect(eyeX, top, eyeW, bh);
+    // crowd speckle (deterministic so it never flickers)
+    const cols = ["#e9dcc4","#d15b5b","#4f7fc9","#e0cb55","#5fae63","#dd8f4f","#c7c7cf"];
+    const nCols = Math.floor(W / 11), nRows = 6;
+    g.globalAlpha = 0.85;
+    for (let r = 0; r < nRows; r++) {
+      for (let c = 0; c < nCols; c++) {
+        const idx = r*nCols + c;
+        const x = (c + this._rnd(idx)) * (W / nCols);
+        if (x > eyeX - 3 && x < eyeX + eyeW + 3) continue;
+        const y = top + (r + 0.5 + (this._rnd(idx + 7777) - 0.5)*0.7) * (bh / nRows);
+        g.fillStyle = cols[idx % cols.length];
+        g.beginPath(); g.arc(x, y, 1.6, 0, Math.PI*2); g.fill();
+      }
+    }
+    g.globalAlpha = 1;
+    g.fillStyle = "rgba(255,255,255,0.08)"; g.fillRect(0, top, W, 3); // facade cap
+    g.restore();
+    this._drawLightTower(g, W*0.17, top);
+    this._drawLightTower(g, W*0.83, top);
+  }
+  _drawLightTower(g, x, standTop) {
+    const { H } = this;
+    const poleTop = standTop - H*0.1;
+    g.strokeStyle = "#3b4150"; g.lineWidth = 3;
+    g.beginPath(); g.moveTo(x, standTop); g.lineTo(x, poleTop); g.stroke();
+    const bw = 34, bhh = 16, bx = x - bw/2, by = poleTop - bhh;
+    g.fillStyle = "#2b303b"; g.fillRect(bx, by, bw, bhh);
+    for (let r = 0; r < 2; r++) for (let c = 0; c < 4; c++) {
+      g.fillStyle = "#fff7c2";
+      g.beginPath(); g.arc(bx + 6 + c*8, by + 5 + r*7, 2.4, 0, Math.PI*2); g.fill();
+    }
+    const gg = g.createRadialGradient(x, by, 0, x, by, 30);
+    gg.addColorStop(0, "rgba(255,247,194,0.35)"); gg.addColorStop(1, "rgba(255,247,194,0)");
+    g.fillStyle = gg; g.beginPath(); g.arc(x, by, 30, 0, Math.PI*2); g.fill();
+  }
+
+  /* ---------- the field ---------- */
+  _drawStripes(g, park) {
+    const step = 6;
+    const home = this.project({ x: 0, y: 0, z: 0 });
+    if (!home) return;
+    let k = 0;
+    for (let a = -45; a < 45; a += step, k++) {
+      const a2 = Math.min(45, a + step);
+      const o1 = this.project(this._world(fenceAt(park, a).dist, a));
+      const o2 = this.project(this._world(fenceAt(park, a2).dist, a2));
+      if (!o1 || !o2) continue;
+      g.beginPath();
+      g.moveTo(home.x, home.y); g.lineTo(o1.x, o1.y); g.lineTo(o2.x, o2.y); g.closePath();
+      g.fillStyle = (k % 2 === 0) ? this._shade(park.grass, 14) : this._shade(park.grass, -4);
+      g.fill();
+      g.strokeStyle = g.fillStyle; g.lineWidth = 1; g.stroke(); // hide wedge seams
+    }
+  }
+  _drawWarningTrack(g, park) {
+    const track = 12, outer = [], inner = [];
+    for (let a = -45; a <= 45; a += 3) {
+      const f = fenceAt(park, a);
+      outer.push(this._world(f.dist, a));
+      inner.push(this._world(Math.max(5, f.dist - track), a));
+    }
+    g.beginPath();
+    this._poly(g, outer, false);
+    for (let i = inner.length - 1; i >= 0; i--) {
+      const s = this.project(inner[i]); if (s) g.lineTo(s.x, s.y);
+    }
+    g.closePath();
+    g.fillStyle = this._shade(park.dirt, -4); g.fill();
+  }
+  _drawInfield(g, park) {
+    const S = 63.64; // a base 90ft down a ±45° line
+    const HP = { x: 0, z: 0 }, B1 = { x: S, z: S }, B2 = { x: 2*S, z: 0 }, B3 = { x: S, z: -S };
+    const C = { x: S, z: 0 }; // infield center (~the mound)
+    const scale = (p, f) => ({ x: C.x + (p.x - C.x)*f, z: C.z + (p.z - C.z)*f, y: 0 });
+    const diamond = [HP, B1, B2, B3];
+    // dirt base-path ring = big dirt diamond with a grass diamond punched out
+    g.beginPath(); this._poly(g, diamond.map(p => scale(p, 1.12)), true); g.fillStyle = park.dirt; g.fill();
+    g.beginPath(); this._poly(g, diamond.map(p => scale(p, 0.82)), true); g.fillStyle = this._shade(park.grass, 12); g.fill();
+    g.beginPath(); this._poly(g, diamond.map(p => scale(p, 1.12)), true);
+    g.strokeStyle = "rgba(255,255,255,0.22)"; g.lineWidth = 1.5; g.stroke();
+    // mound + rubber
+    this._dirtCircle(g, park, { x: 60.5, z: 0 }, 9);
+    const rub = this.project({ x: 60.5, z: 0, y: 0 });
+    if (rub) { g.fillStyle = "#f2f2f2"; const w = Math.max(2, rub.scale*0.9); g.fillRect(rub.x - w/2, rub.y - 1.5, w, 3); }
+    // home-plate dirt + the bags
+    this._dirtCircle(g, park, HP, 9);
+    for (const b of [B1, B2, B3]) this._base(g, b);
+    this._homePlate(g, HP);
+  }
+  _dirtCircle(g, park, center, rad) {
+    const pts = [];
+    for (let a = 0; a <= 360; a += 20) {
+      const r = a * Math.PI / 180;
+      pts.push({ x: center.x + rad*Math.cos(r), z: center.z + rad*Math.sin(r), y: 0 });
+    }
+    g.beginPath(); if (this._poly(g, pts, true)) { g.fillStyle = park.dirt; g.fill(); }
+  }
+  _base(g, b) {
+    const s = this.project({ x: b.x, z: b.z, y: 0 }); if (!s) return;
+    const w = Math.max(3, s.scale * 1.4);
+    g.save(); g.translate(s.x, s.y); g.rotate(Math.PI/4);
+    g.fillStyle = "#ffffff"; g.fillRect(-w/2, -w/2, w, w);
+    g.restore();
+  }
+  _homePlate(g, hp) {
+    const s = this.project({ x: hp.x, z: hp.z, y: 0 }); if (!s) return;
+    const w = Math.max(4, s.scale * 1.6);
+    g.fillStyle = "#ffffff";
+    g.beginPath();
+    g.moveTo(s.x - w/2, s.y - w/2); g.lineTo(s.x + w/2, s.y - w/2);
+    g.lineTo(s.x + w/2, s.y); g.lineTo(s.x, s.y + w/2); g.lineTo(s.x - w/2, s.y);
+    g.closePath(); g.fill();
+  }
+  _drawFoulLines(g, park) {
+    g.strokeStyle = "rgba(255,255,255,0.9)"; g.lineWidth = 3;
+    const home = this.project({ x: 0, y: 0, z: 0 });
     for (const sign of [-1, 1]) {
       const f = fenceAt(park, sign * 45);
-      const rad = sign * 45 * Math.PI / 180;
-      const home = this.project({ x: 0, y: 0, z: 0 });
-      const pole = this.project({ x: f.dist * Math.cos(rad), z: f.dist * Math.sin(rad), y: 0 });
-      if (home && pole) { ctx.beginPath(); ctx.moveTo(home.x, home.y); ctx.lineTo(pole.x, pole.y); ctx.stroke(); }
+      const pole = this.project(this._world(f.dist, sign * 45));
+      if (home && pole) { g.beginPath(); g.moveTo(home.x, home.y); g.lineTo(pole.x, pole.y); g.stroke(); }
     }
   }
-
-  _drawWall(park) {
-    const { ctx } = this;
+  _drawWall(g, park) {
     const base = [], top = [];
     for (let a = -45; a <= 45; a += 2) {
       const f = fenceAt(park, a);
-      const rad = a * Math.PI / 180;
-      const x = f.dist * Math.cos(rad), z = f.dist * Math.sin(rad);
-      const b = this.project({ x, z, y: 0 });
-      const t = this.project({ x, z, y: f.height });
+      const b = this.project(this._world(f.dist, a, 0));
+      const t = this.project(this._world(f.dist, a, f.height));
       if (b && t) { base.push(b); top.push(t); }
     }
     if (!base.length) return;
-    ctx.beginPath();
-    ctx.moveTo(base[0].x, base[0].y);
-    for (const p of base) ctx.lineTo(p.x, p.y);
-    for (let i = top.length - 1; i >= 0; i--) ctx.lineTo(top[i].x, top[i].y);
-    ctx.closePath();
-    ctx.fillStyle = park.wall; ctx.fill();
-    ctx.strokeStyle = "rgba(255,255,0,0.8)"; ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(top[0].x, top[0].y);
-    for (const p of top) ctx.lineTo(p.x, p.y);
-    ctx.stroke(); // yellow home-run line on top of the wall
+    let minY = Infinity, maxY = -Infinity;
+    for (const p of top) minY = Math.min(minY, p.y);
+    for (const p of base) maxY = Math.max(maxY, p.y);
+    // padded wall face
+    g.beginPath();
+    g.moveTo(base[0].x, base[0].y);
+    for (const p of base) g.lineTo(p.x, p.y);
+    for (let i = top.length - 1; i >= 0; i--) g.lineTo(top[i].x, top[i].y);
+    g.closePath();
+    const wg = g.createLinearGradient(0, minY, 0, maxY);
+    wg.addColorStop(0, this._shade(park.wall, 18));
+    wg.addColorStop(1, this._shade(park.wall, -18));
+    g.fillStyle = wg; g.fill();
+    g.strokeStyle = "rgba(0,0,0,0.18)"; g.lineWidth = 1;
+    for (let i = 0; i < top.length; i += 4) { g.beginPath(); g.moveTo(base[i].x, base[i].y); g.lineTo(top[i].x, top[i].y); g.stroke(); }
+    // --- HOME RUN zone: gold glow ribbon above the wall ---
+    const glow = 15;
+    g.beginPath();
+    g.moveTo(top[0].x, top[0].y);
+    for (const p of top) g.lineTo(p.x, p.y);
+    for (let i = top.length - 1; i >= 0; i--) g.lineTo(top[i].x, top[i].y - glow);
+    g.closePath();
+    const hg = g.createLinearGradient(0, minY - glow, 0, minY);
+    hg.addColorStop(0, "rgba(255,210,0,0)");
+    hg.addColorStop(1, "rgba(255,210,0,0.5)");
+    g.fillStyle = hg; g.fill();
+    // bright yellow HR rail
+    g.strokeStyle = "#ffd400"; g.lineWidth = 3;
+    g.shadowColor = "rgba(255,212,0,0.9)"; g.shadowBlur = 8;
+    g.beginPath(); g.moveTo(top[0].x, top[0].y);
+    for (const p of top) g.lineTo(p.x, p.y);
+    g.stroke(); g.shadowBlur = 0;
+    // label
+    const mid = this.project(this._world(fenceAt(park,0).dist, 0, fenceAt(park,0).height));
+    if (mid) {
+      g.font = "900 11px system-ui, sans-serif"; g.textAlign = "center";
+      g.fillStyle = "rgba(0,0,0,0.55)"; g.fillText("⚾ HOME RUN ZONE", mid.x + 1, mid.y - glow - 3);
+      g.fillStyle = "#ffe14d"; g.fillText("⚾ HOME RUN ZONE", mid.x, mid.y - glow - 4);
+    }
   }
-
-  _drawDistanceMarkers(park) {
-    const { ctx } = this;
-    ctx.fillStyle = "rgba(255,255,255,0.9)";
-    ctx.font = "bold 12px system-ui, sans-serif";
-    ctx.textAlign = "center";
+  _drawFoulPoles(g, park) {
+    for (const sign of [-1, 1]) {
+      const f = fenceAt(park, sign * 45);
+      const b = this.project(this._world(f.dist, sign * 45, 0));
+      const t = this.project(this._world(f.dist, sign * 45, f.height + 40));
+      if (!b || !t) continue;
+      g.strokeStyle = "#ffd400"; g.lineWidth = Math.max(2, b.scale * 0.6);
+      g.shadowColor = "rgba(255,212,0,0.8)"; g.shadowBlur = 6;
+      g.beginPath(); g.moveTo(b.x, b.y); g.lineTo(t.x, t.y); g.stroke(); g.shadowBlur = 0;
+    }
+  }
+  _drawDistanceMarkers(g, park) {
+    g.font = "bold 12px system-ui, sans-serif"; g.textAlign = "center";
     for (const a of [-45, 0, 45]) {
       const f = fenceAt(park, a);
-      const rad = a * Math.PI / 180;
-      const s = this.project({ x: f.dist * Math.cos(rad), z: f.dist * Math.sin(rad), y: f.height + 6 });
-      if (s) ctx.fillText(Math.round(f.dist) + "'", s.x, s.y);
+      const s = this.project(this._world(f.dist, a, f.height + 7));
+      if (!s) continue;
+      g.lineWidth = 3; g.strokeStyle = "rgba(0,0,0,0.6)"; g.strokeText(Math.round(f.dist) + "'", s.x, s.y);
+      g.fillStyle = "#ffffff"; g.fillText(Math.round(f.dist) + "'", s.x, s.y);
     }
   }
 
   drawBall(park, worldPt, trail) {
     this.drawStadium(park);
     const { ctx } = this;
-    // trail
-    ctx.strokeStyle = "rgba(255,255,255,0.5)"; ctx.lineWidth = 2;
+    // trail — HitTrax lime trajectory with glow
+    ctx.save();
+    ctx.strokeStyle = "rgba(140,198,63,0.95)"; ctx.lineWidth = 3;
+    ctx.shadowColor = "rgba(140,198,63,0.9)"; ctx.shadowBlur = 10;
     ctx.beginPath();
     let started = false;
     for (const w of trail) {
@@ -323,6 +546,7 @@ class Stadium {
       if (!started) { ctx.moveTo(s.x, s.y); started = true; } else ctx.lineTo(s.x, s.y);
     }
     ctx.stroke();
+    ctx.restore();
     // shadow
     const sh = this.project({ x: worldPt.x, z: worldPt.z, y: 0 });
     if (sh) {
