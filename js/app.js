@@ -16,13 +16,15 @@ const state = {
   ballKey: "baseball",
   batKey: "usssa",
   sensor: null,           // audio (SwingSensor)
-  aiv: null,              // AI object detection (AIVision)
+  pose: null,             // skeletal pose tracking (PoseSensor / MoveNet)
+  aiv: null,              // object detection (AIVision / COCO-SSD) — reserved for ball stage
   sensorOn: false,
   mode: "frame",          // 'frame' | 'flight' | 'result'
   session: null,          // { swings:[], count, maxDist, hr, bestEV }
   lastLevel: 0,
-  lastDets: [],           // latest AI detections
-  lastBatPath: [],        // AI bat-center path
+  lastPose: null,         // latest pose {keypoints, box, wristPath}
+  lastDets: [],           // latest object detections (if COCO used)
+  lastBatPath: [],
   anim: null,
 };
 
@@ -221,8 +223,11 @@ class Stadium {
     ctx.moveTo(cx, cy - r - 10); ctx.lineTo(cx, cy - r + 10);
     ctx.moveTo(cx, cy + r - 10); ctx.lineTo(cx, cy + r + 10); ctx.stroke();
 
-    // AI overlay: labeled batter / ball / bat + bat path
-    if (ai && ai.video) this._drawAI(ai.dets || [], ai.batPath || [], ai.video);
+    // AI overlay: skeleton (pose) or labeled boxes (object detection)
+    if (ai && ai.video) {
+      if (ai.pose) this._drawPose(ai.pose, ai.video);
+      else this._drawAI(ai.dets || [], ai.batPath || [], ai.video);
+    }
 
     // VU meter (modes that listen)
     if (mode === "sound" || mode === "ai") {
@@ -279,6 +284,56 @@ class Stadium {
     const w = ctx.measureText(text).width + 8;
     ctx.fillStyle = color; ctx.fillRect(x, Math.max(0, y - 14), w, 13);
     ctx.fillStyle = "#07120a"; ctx.fillText(text, x + 4, Math.max(10, y - 4));
+  }
+
+  // Draw the MoveNet skeleton + red batter box + lime bat (wrist) path.
+  _drawPose(pose, video) {
+    if (!pose) return;
+    const { ctx, W, H } = this;
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !vh) return;
+    const scale = Math.max(W / vw, H / vh);
+    const ox = (W - vw * scale) / 2, oy = (H - vh * scale) / 2;
+    const mx = x => ox + x * scale, my = y => oy + y * scale, ms = s => s * scale;
+    const kps = pose.keypoints || [];
+
+    // red batter outline
+    if (pose.box) {
+      const b = pose.box, pad = ms(14);
+      ctx.strokeStyle = "rgba(226,59,59,0.95)"; ctx.lineWidth = 3;
+      this._roundRect(ctx, mx(b.x) - pad, my(b.y) - pad, ms(b.w) + pad * 2, ms(b.h) + pad * 2, 10);
+      ctx.stroke();
+      this._tag(ctx, "BATTER", mx(b.x) - pad, my(b.y) - pad, "#e23b3b");
+    }
+    // skeleton
+    ctx.strokeStyle = "rgba(255,255,255,0.85)"; ctx.lineWidth = 2.5;
+    for (const [a, b] of POSE_EDGES) {
+      const ka = kps[a], kb = kps[b];
+      if (!ka || !kb || (ka.score || 0) < 0.3 || (kb.score || 0) < 0.3) continue;
+      ctx.beginPath(); ctx.moveTo(mx(ka.x), my(ka.y)); ctx.lineTo(mx(kb.x), my(kb.y)); ctx.stroke();
+    }
+    // joints
+    for (const k of kps) {
+      if ((k.score || 0) < 0.3) continue;
+      ctx.fillStyle = "rgba(140,198,63,0.95)";
+      ctx.beginPath(); ctx.arc(mx(k.x), my(k.y), 3, 0, Math.PI * 2); ctx.fill();
+    }
+    // wrists highlighted
+    for (const idx of [9, 10]) {
+      const k = kps[idx]; if (!k || (k.score || 0) < 0.3) continue;
+      ctx.fillStyle = "#ffd400";
+      ctx.beginPath(); ctx.arc(mx(k.x), my(k.y), 5, 0, Math.PI * 2); ctx.fill();
+    }
+    // bat/hand path
+    const wp = pose.wristPath;
+    if (wp && wp.length > 1) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(140,198,63,0.9)"; ctx.lineWidth = 3;
+      ctx.shadowColor = "rgba(140,198,63,0.9)"; ctx.shadowBlur = 8;
+      ctx.beginPath();
+      wp.forEach((p, i) => { const X = mx(p.x), Y = my(p.y); i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); });
+      ctx.stroke(); ctx.restore();
+    }
   }
 
   // The stadium is static per park+size, so render it once to an offscreen
@@ -804,7 +859,7 @@ function deletePlayer(id) {
 function escapeHtml(s) { return s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 
 const DETECT_MODES = [
-  { key: "ai", emoji: "🤖", name: "AI Auto — See + Hear (RECOMMENDED)", desc: "On-device AI outlines the batter, ball & bat path live. Just swing — it fires the instant the mic hears contact. No buttons." },
+  { key: "ai", emoji: "🤖", name: "AI Auto — See + Hear (RECOMMENDED)", desc: "On-device AI tracks the batter's full skeleton + bat path and reads attack angle. Just swing — it fires the instant the mic hears contact. No buttons." },
   { key: "sound", emoji: "🔊", name: "Sound only", desc: "Just listens for the crack. Fast on any phone, no AI download." },
   { key: "manual", emoji: "👆", name: "Manual tap", desc: "No mic or AI — tap the SWING button to simulate a hit. Great for demos." },
 ];
@@ -847,9 +902,10 @@ function statusText(mode) {
 
 function renderFrameHUD() {
   if (!stadium) return;
-  const ai = state.aiv
-    ? { dets: state.lastDets, batPath: state.lastBatPath, video: document.getElementById("cam") }
-    : null;
+  const cam = document.getElementById("cam");
+  let ai = null;
+  if (state.pose) ai = { pose: state.lastPose, video: cam };
+  else if (state.aiv) ai = { dets: state.lastDets, batPath: state.lastBatPath, video: cam };
   stadium.drawFrameHUD(state.lastLevel, state.detectMode, ai);
 }
 
@@ -887,15 +943,15 @@ async function startGame() {
     state.sensorOn = true;
     if (useSound) state.sensor.arm(); else state.sensor.disarm();
 
-    if (useAI && typeof AIVision !== "undefined") {
-      state.aiv = new AIVision(document.getElementById("cam"));
-      state.aiv.onStatus = (s) => { if (state.mode === "frame") $("#sensorStatus").textContent = s; };
-      state.aiv.onDetections = (dets, path) => {
-        state.lastDets = dets; state.lastBatPath = path;
+    if (useAI && typeof PoseSensor !== "undefined") {
+      state.pose = new PoseSensor(document.getElementById("cam"));
+      state.pose.onStatus = (s) => { if (state.mode === "frame") $("#sensorStatus").textContent = s; };
+      state.pose.onPose = (data) => {
+        state.lastPose = data;
         if (state.mode === "frame") renderFrameHUD();
       };
-      const ok = await state.aiv.load();
-      if (ok) state.aiv.start(); else state.aiv = null;
+      const ok = await state.pose.load();
+      if (ok) state.pose.start(); else state.pose = null;
     }
     $("#sensorStatus").textContent = statusText(mode);
   } catch (e) {
@@ -918,7 +974,9 @@ function onCrack(peak, info) {
   const player = currentPlayer();
   const park = BALLPARKS[state.parkKey];
   const netMs = info ? info.netMs : null;
-  playFlight(computeHit(player, park, { peak, netMs }));
+  // grab the swing's attack angle / tempo from the skeleton at contact
+  const vision = state.pose ? state.pose.snapshot() : null;
+  playFlight(computeHit(player, park, { peak, netMs, vision }));
 }
 
 let _statusTimer = null;
@@ -945,8 +1003,10 @@ function manualSwing() {
 function endGame() {
   if (state.anim) cancelAnimationFrame(state.anim);
   if (state.sensor) state.sensor.stop();
+  if (state.pose) state.pose.stop();
   if (state.aiv) state.aiv.stop();
-  state.sensor = null; state.aiv = null;
+  state.sensor = null; state.pose = null; state.aiv = null;
+  state.lastPose = null;
   state.sensorOn = false;
   showScreen("setupScreen");
   renderPlayerList();
