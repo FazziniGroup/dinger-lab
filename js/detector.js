@@ -13,8 +13,12 @@ class SwingSensor {
     this.armed = false;
     this.ambient = 0.02;       // running noise floor
     this.lastHitAt = 0;
-    this.onContact = null;     // callback(peak 0..1)
+    this.onContact = null;     // callback(peak 0..1, info {netMs})
     this.onLevel = null;       // callback(level 0..1) for the VU meter
+    this.listenNet = false;    // tee-into-net: time the crack → net-thud gap
+    this.netWindowMs = 900;    // max plausible crack→thud gap (slow soft hit, far net)
+    this.netMinMs = 60;        // ignore the bat's own ring right after contact
+    this._pending = null;      // { t, peak } crack awaiting its thud
     this._raf = null;
   }
 
@@ -46,7 +50,7 @@ class SwingSensor {
 
   // Only register cracks while "armed" (between pitches), to avoid chatter.
   arm() { this.armed = true; }
-  disarm() { this.armed = false; }
+  disarm() { this.armed = false; this._pending = null; }
 
   _loop() {
     if (!this.running) return;
@@ -63,11 +67,29 @@ class SwingSensor {
     if (this.onLevel) this.onLevel(Math.min(1, peak));
 
     const now = performance.now();
-    const threshold = Math.max(0.18, this.ambient * 6);
-    if (this.armed && peak > threshold && now - this.lastHitAt > 600) {
-      this.lastHitAt = now;
-      this.disarm();
-      if (this.onContact) this.onContact(Math.min(1, peak));
+    const crackThr = Math.max(0.18, this.ambient * 6);
+    const thudThr = Math.max(0.10, this.ambient * 3.5);  // net thud is softer
+
+    if (this.listenNet && this._pending) {
+      // Heard the crack — now waiting for the ball to hit the net.
+      const dt = now - this._pending.t;
+      if (dt >= this.netMinMs && peak > thudThr) {
+        const crack = this._pending; this._pending = null;
+        this.lastHitAt = now; this.disarm();
+        if (this.onContact) this.onContact(crack.peak, { netMs: dt });
+      } else if (dt > this.netWindowMs) {
+        // no thud detected → fire anyway, unmeasured
+        const crack = this._pending; this._pending = null;
+        this.lastHitAt = now; this.disarm();
+        if (this.onContact) this.onContact(crack.peak, { netMs: null });
+      }
+    } else if (this.armed && peak > crackThr && now - this.lastHitAt > 600) {
+      if (this.listenNet) {
+        this._pending = { t: now, peak: Math.min(1, peak) };   // start timing
+      } else {
+        this.lastHitAt = now; this.disarm();
+        if (this.onContact) this.onContact(Math.min(1, peak), { netMs: null });
+      }
     }
     this._raf = requestAnimationFrame(() => this._loop());
   }

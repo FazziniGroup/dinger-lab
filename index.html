@@ -50,6 +50,19 @@
       <div id="parkList" class="park-list"></div>
     </div>
 
+    <div class="panel">
+      <h2>4. Game setup</h2>
+      <div class="form-grid">
+        <label>Where are you hitting? <select id="fEnv"></select></label>
+        <label id="netWrap">Distance to net (ft)
+          <input id="fNet" type="number" min="5" max="120" value="20" />
+          <small>📏 Measure it once — this lets the app read your real exit velo from the crack&rarr;net timing.</small>
+        </label>
+        <label>Ball <select id="fBall"></select></label>
+        <label>Bat <select id="fBat"></select></label>
+      </div>
+    </div>
+
     <button id="playBtn" class="btn big">▶︎ PLAY BALL</button>
 
     <p class="howto">
@@ -97,16 +110,22 @@
         <div><span id="resBat">—</span><label>Bat Speed</label></div>
         <div><span id="resAttack">—</span><label>Attack ∠</label></div>
       </div>
+      <div id="resMeta" class="res-meta"></div>
     </div>
 
     <!-- swing button -->
     <button id="swingBtn" class="swing-btn">SWING</button>
   </section>
 
+  <script src="js/gear.js"></script>
   <script src="js/ballparks.js"></script>
   <script src="js/physics.js"></script>
   <script src="js/detector.js"></script>
   <script src="js/vision.js"></script>
+  <!-- On-device AI (TensorFlow.js COCO-SSD). Optional: app still works if blocked. -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+  <script src="js/aivision.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

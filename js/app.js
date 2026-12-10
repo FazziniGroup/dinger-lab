@@ -9,14 +9,20 @@ const state = {
   profiles: [],
   playerId: null,
   parkKey: "truist",
-  detectMode: "fusion",   // 'sound' | 'vision' | 'fusion'
+  detectMode: "ai",       // 'ai' | 'sound' | 'manual'
+  // game setup (gear)
+  env: "tee",
+  netFt: 0,
+  ballKey: "baseball",
+  batKey: "usssa",
   sensor: null,           // audio (SwingSensor)
-  vision: null,           // camera (VisionSensor)
+  aiv: null,              // AI object detection (AIVision)
   sensorOn: false,
   mode: "frame",          // 'frame' | 'flight' | 'result'
   session: null,          // { swings:[], count, maxDist, hr, bestEV }
   lastLevel: 0,
-  lastPath: null,
+  lastDets: [],           // latest AI detections
+  lastBatPath: [],        // AI bat-center path
   anim: null,
 };
 
@@ -55,13 +61,26 @@ const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 function computeHit(player, park, opts) {
   const peak = opts.peak ?? null;
   const vision = opts.vision ?? null;
+  const netMs = opts.netMs ?? null;
   const maxEV = player.maxEV;
-  let quality, exitVelo, launchAngle;
+  const ball = BALL_TYPES[state.ballKey] || BALL_TYPES.baseball;
+  const bat = BAT_TYPES[state.batKey] || BAT_TYPES.usssa;
+  const gearEV = ball.evMult * bat.evMult;
 
-  if (vision) {
-    // VISION / FUSION: distance is driven by MEASURED swing speed + contact,
-    // and launch angle follows the MEASURED attack angle (chop -> grounders,
-    // uppercut -> bombs). A heard crack (fusion) sharpens the contact grade.
+  let quality, exitVelo, launchAngle, measured = false;
+
+  // BEST CASE: a real acoustic measurement from the crack→net-thud timing.
+  const measuredEV = (netMs && state.netFt) ? exitVeloFromNet(state.netFt, netMs) : null;
+
+  if (measuredEV != null) {
+    measured = true;
+    exitVelo = clamp(measuredEV, 10, 125);           // physically measured — no gear fudge
+    quality = clamp(exitVelo / maxEV, 0.35, 1.1);
+    launchAngle = vision
+      ? clamp(vision.attackAngleDeg * 0.9 + gaussian(6, 4), -22, 52)
+      : clamp(gaussian(16, 9), -15, 45);             // tee-ish spread when no camera angle
+  } else if (vision) {
+    // VISION: distance driven by measured swing speed + contact; a heard crack sharpens grade.
     const effort = clamp(vision.speedNorm, 0, 1);
     let contactQ = clamp(vision.quality, 0.4, 1);
     if (peak != null) {
@@ -81,6 +100,9 @@ function computeHit(player, park, opts) {
     launchAngle = clamp(gaussian(laMean, laSd), -22, 55);
   }
 
+  // Gear (bat pop + ball liveliness) scales a GUESSED velo; a measured one stands on its own.
+  if (!measured) exitVelo = clamp(exitVelo * gearEV, 10, 130);
+
   // Spray: hitters tend to pull. R bats pull to LF (negative), L bats to RF (+).
   const pull = player.bats === "L" ? 9 : -9;
   const spray = clamp(gaussian(pull * 0.5, 20), -48, 48);
@@ -90,10 +112,14 @@ function computeHit(player, park, opts) {
     launchAngleDeg: launchAngle,
     sprayAngleDeg: spray,
     airDensityFactor: park.airDensityFactor || 1,
+    ball,
   });
   hit.quality = quality;
+  hit.measured = measured;
   hit.grade = gradeContact(exitVelo, maxEV);
   hit.result = classifyResult(hit, park);
+  const env = ENVIRONMENTS[state.env];
+  hit.netFt = (env && env.net && state.netFt) ? state.netFt : null;
   if (vision) {
     hit.vision = { batSpeedMph: Math.round(exitVelo * 0.78), attackAngleDeg: Math.round(vision.attackAngleDeg) };
   }
@@ -182,11 +208,11 @@ class Stadium {
     return { x: sx, y: sy, scale, dx };
   }
 
-  drawFrameHUD(level, path, mode) {
+  drawFrameHUD(level, mode, ai) {
     const { ctx, W, H } = this;
     ctx.clearRect(0, 0, W, H);
     // reticle on the tee zone
-    ctx.strokeStyle = "rgba(255,255,255,0.5)";
+    ctx.strokeStyle = "rgba(255,255,255,0.4)";
     ctx.lineWidth = 2;
     const cx = W / 2, cy = H * 0.72, r = Math.min(W, H) * 0.12;
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
@@ -195,33 +221,64 @@ class Stadium {
     ctx.moveTo(cx, cy - r - 10); ctx.lineTo(cx, cy - r + 10);
     ctx.moveTo(cx, cy + r - 10); ctx.lineTo(cx, cy + r + 10); ctx.stroke();
 
-    // Vision overlay: draw the tracked swing path (what the "AI" is seeing)
-    if (path && path.buf && path.buf.length > 1) {
-      const sx = W / path.cw, sy = H / path.ch;
+    // AI overlay: labeled batter / ball / bat + bat path
+    if (ai && ai.video) this._drawAI(ai.dets || [], ai.batPath || [], ai.video);
+
+    // VU meter (modes that listen)
+    if (mode === "sound" || mode === "ai") {
+      const mw = W * 0.6, mh = 10, mx = (W - mw) / 2, my = H - 40;
+      ctx.fillStyle = "rgba(0,0,0,0.35)"; ctx.fillRect(mx, my, mw, mh);
+      ctx.fillStyle = level > 0.6 ? "#ff5252" : level > 0.3 ? "#ffd54f" : "#8cc63f";
+      ctx.fillRect(mx, my, mw * Math.min(1, level), mh);
+    }
+  }
+
+  // Map AI detections (video-pixel coords) onto the object-fit:cover canvas.
+  _drawAI(dets, batPath, video) {
+    const { ctx, W, H } = this;
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !vh) return;
+    const scale = Math.max(W / vw, H / vh);
+    const ox = (W - vw * scale) / 2, oy = (H - vh * scale) / 2;
+    const mx = x => ox + x * scale, my = y => oy + y * scale, ms = s => s * scale;
+
+    // bat path (lime, glowing)
+    if (batPath.length > 1) {
       ctx.save();
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = "rgba(0,255,180,0.85)";
-      ctx.shadowColor = "rgba(0,255,180,0.9)";
-      ctx.shadowBlur = 10;
+      ctx.strokeStyle = "rgba(140,198,63,0.9)"; ctx.lineWidth = 3;
+      ctx.shadowColor = "rgba(140,198,63,0.9)"; ctx.shadowBlur = 8;
       ctx.beginPath();
-      path.buf.forEach((p, i) => {
-        const X = p.x * sx, Y = p.y * sy;
-        i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y);
-      });
+      batPath.forEach((p, i) => { const X = mx(p.x), Y = my(p.y); i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); });
       ctx.stroke();
-      const last = path.buf[path.buf.length - 1];
-      ctx.fillStyle = "#00ffb4";
-      ctx.beginPath(); ctx.arc(last.x * sx, last.y * sy, 6, 0, Math.PI * 2); ctx.fill();
       ctx.restore();
     }
 
-    // VU meter (sound / fusion only)
-    if (mode === "sound" || mode === "fusion") {
-      const mw = W * 0.6, mh = 10, mx = (W - mw) / 2, my = H - 40;
-      ctx.fillStyle = "rgba(0,0,0,0.35)"; ctx.fillRect(mx, my, mw, mh);
-      ctx.fillStyle = level > 0.6 ? "#ff5252" : level > 0.3 ? "#ffd54f" : "#4caf50";
-      ctx.fillRect(mx, my, mw * Math.min(1, level), mh);
+    for (const d of dets) {
+      const x = mx(d.x), y = my(d.y), w = ms(d.w), h = ms(d.h);
+      if (d.role === "batter") {
+        ctx.strokeStyle = "rgba(226,59,59,0.95)"; ctx.lineWidth = 3;
+        this._roundRect(ctx, x, y, w, h, 8); ctx.stroke();
+        this._tag(ctx, "BATTER", x, y, "#e23b3b");
+      } else if (d.role === "bat") {
+        ctx.strokeStyle = "rgba(140,198,63,0.95)"; ctx.lineWidth = 2.5;
+        this._roundRect(ctx, x, y, w, h, 6); ctx.stroke();
+        this._tag(ctx, "BAT", x, y, "#8cc63f");
+      } else if (d.role === "ball") {
+        const bx = x + w / 2, by = y + h / 2, br = Math.max(w, h) / 2 + 4;
+        ctx.save();
+        ctx.strokeStyle = "rgba(255,212,0,0.95)"; ctx.lineWidth = 3;
+        ctx.shadowColor = "rgba(255,212,0,0.9)"; ctx.shadowBlur = 8;
+        ctx.beginPath(); ctx.arc(bx, by, br, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+        this._tag(ctx, "BALL", bx - br, by - br, "#ffd400");
+      }
     }
+  }
+  _tag(ctx, text, x, y, color) {
+    ctx.font = "bold 10px system-ui, sans-serif"; ctx.textAlign = "left";
+    const w = ctx.measureText(text).width + 8;
+    ctx.fillStyle = color; ctx.fillRect(x, Math.max(0, y - 14), w, 13);
+    ctx.fillStyle = "#07120a"; ctx.fillText(text, x + 4, Math.max(10, y - 4));
   }
 
   // The stadium is static per park+size, so render it once to an offscreen
@@ -710,6 +767,11 @@ function showResult(hit) {
   } else {
     row2.style.display = "none";
   }
+  // measured vs estimated + net info
+  const meta = $("#resMeta");
+  const bits = [hit.measured ? "📏 Measured exit velo" : "≈ Estimated"];
+  if (hit.netFt) bits.push("net @ " + hit.netFt + "′");
+  meta.textContent = bits.join("  ·  ");
 }
 function hideResult() { $("#resultCard").className = "result-card"; }
 
@@ -742,9 +804,9 @@ function deletePlayer(id) {
 function escapeHtml(s) { return s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 
 const DETECT_MODES = [
-  { key: "fusion", emoji: "⚡", name: "See + Hear — RECOMMENDED", desc: "Only counts a hit when the camera sees a real swing AND the mic hears the crack. Rejects bumps & background motion." },
-  { key: "sound", emoji: "🔊", name: "Sound only", desc: "Listens for the crack of the bat — simplest, works in any light." },
-  { key: "vision", emoji: "👁️", name: "Vision only (experimental)", desc: "Camera-triggered. Can false-trigger on movement — best for seeing the swing-tracking in action." },
+  { key: "ai", emoji: "🤖", name: "AI Auto — See + Hear (RECOMMENDED)", desc: "On-device AI outlines the batter, ball & bat path live. Just swing — it fires the instant the mic hears contact. No buttons." },
+  { key: "sound", emoji: "🔊", name: "Sound only", desc: "Just listens for the crack. Fast on any phone, no AI download." },
+  { key: "manual", emoji: "👆", name: "Manual tap", desc: "No mic or AI — tap the SWING button to simulate a hit. Great for demos." },
 ];
 function renderModeList() {
   const wrap = $("#modeList");
@@ -777,13 +839,18 @@ function showScreen(id) {
 }
 
 function statusText(mode) {
-  return mode === "vision" ? "👁️ AI watching your swing…"
-    : mode === "fusion" ? "⚡ Seeing + hearing your swing…"
-    : "🎤 Listening for the crack…";
+  if (mode === "manual") return "👆 Tap SWING to hit";
+  const net = state.sensor && state.sensor.listenNet;
+  if (mode === "ai") return net ? "🤖 Watching — swing into the net!" : "🤖 Watching — swing away!";
+  return net ? "🎤 Listening — swing into the net!" : "🎤 Listening for the crack — swing away!";
 }
 
 function renderFrameHUD() {
-  if (stadium) stadium.drawFrameHUD(state.lastLevel, state.lastPath, state.detectMode);
+  if (!stadium) return;
+  const ai = state.aiv
+    ? { dets: state.lastDets, batPath: state.lastBatPath, video: document.getElementById("cam") }
+    : null;
+  stadium.drawFrameHUD(state.lastLevel, state.detectMode, ai);
 }
 
 async function startGame() {
@@ -796,45 +863,44 @@ async function startGame() {
   stadium.resize();
   newSession();
   state.mode = "frame";
-  state.lastPath = null; state.lastLevel = 0;
+  state.lastLevel = 0; state.lastDets = []; state.lastBatPath = [];
 
   const mode = state.detectMode;
-  const useSound = (mode === "sound" || mode === "fusion");
-  const useVision = (mode === "vision" || mode === "fusion");
+  const useSound = (mode === "ai" || mode === "sound");
+  const useAI = (mode === "ai");
+  const env = ENVIRONMENTS[state.env];
+  const listenNet = !!(env && env.net && state.netFt);
+
+  // SWING button only matters in manual mode.
+  $("#swingBtn").style.display = (mode === "manual") ? "block" : "none";
 
   // One getUserMedia (SwingSensor) provides both the camera feed and the mic.
   state.sensor = new SwingSensor();
-  state.sensor.onContact = (peak) => onCrack(peak);
+  state.sensor.listenNet = listenNet;
+  state.sensor.onContact = (peak, info) => onCrack(peak, info);
   state.sensor.onLevel = (lvl) => {
     state.lastLevel = lvl;
-    if (state.mode === "frame" && !state.vision) renderFrameHUD();
+    if (state.mode === "frame") renderFrameHUD();
   };
   try {
     await state.sensor.start(document.getElementById("cam"));
     state.sensorOn = true;
     if (useSound) state.sensor.arm(); else state.sensor.disarm();
 
-    if (useVision) {
-      state.vision = new VisionSensor(document.getElementById("cam"));
-      state.vision.onPath = (buf, cw, ch) => {
-        state.lastPath = { buf, cw, ch };
+    if (useAI && typeof AIVision !== "undefined") {
+      state.aiv = new AIVision(document.getElementById("cam"));
+      state.aiv.onStatus = (s) => { if (state.mode === "frame") $("#sensorStatus").textContent = s; };
+      state.aiv.onDetections = (dets, path) => {
+        state.lastDets = dets; state.lastBatPath = path;
         if (state.mode === "frame") renderFrameHUD();
       };
-      // readiness gate: don't accept a swing until the scene has settled
-      state.vision.onReady = (ready) => {
-        if (state.mode === "frame" && !_statusTimer) {
-          $("#sensorStatus").textContent = ready ? statusText(mode) : "🧍 Get set — hold still…";
-        }
-      };
-      // In fusion the MIC triggers and vision must confirm (snapshotIfSwing);
-      // in vision-only, vision triggers itself once ready.
-      state.vision.onSwing = (k) => onVisionSwing(k);
-      state.vision.start();
-      if (mode === "vision") state.vision.arm(); else state.vision.disarm();
+      const ok = await state.aiv.load();
+      if (ok) state.aiv.start(); else state.aiv = null;
     }
-    $("#sensorStatus").textContent = useVision ? "🧍 Get set — hold still…" : statusText(mode);
+    $("#sensorStatus").textContent = statusText(mode);
   } catch (e) {
     state.sensorOn = false;
+    $("#swingBtn").style.display = "block";   // fall back to the button
     $("#sensorStatus").textContent = "📷 Camera/mic off — use the SWING button";
     renderFrameHUD();
   }
@@ -843,29 +909,16 @@ async function startGame() {
 function rearmSensors() {
   if (!state.sensorOn) return;
   const mode = state.detectMode;
-  if (mode === "sound" || mode === "fusion") state.sensor && state.sensor.arm();
-  if (state.vision) { if (mode === "vision") state.vision.arm(); else state.vision.disarm(); }
+  if (mode === "ai" || mode === "sound") state.sensor && state.sensor.arm();
+  // AI detection runs continuously as an overlay — no re-arm needed.
 }
 
-function onCrack(peak) {
+function onCrack(peak, info) {
   if (state.mode !== "frame") return;
   const player = currentPlayer();
   const park = BALLPARKS[state.parkKey];
-
-  if (state.detectMode === "fusion") {
-    // Require BOTH: the mic heard a crack AND the camera just saw a real swing.
-    const vision = state.vision ? state.vision.snapshotIfSwing() : null;
-    if (!vision) {
-      // noise without a matching swing → ignore it and keep listening
-      flashStatus("👀 heard a sound, but no swing — ignored");
-      if (state.sensor) state.sensor.arm();
-      return;
-    }
-    playFlight(computeHit(player, park, { peak, vision }));
-    return;
-  }
-  // sound-only
-  playFlight(computeHit(player, park, { peak }));
+  const netMs = info ? info.netMs : null;
+  playFlight(computeHit(player, park, { peak, netMs }));
 }
 
 let _statusTimer = null;
@@ -878,21 +931,12 @@ function flashStatus(msg) {
   }, 1600);
 }
 function sensorReadyText() {
-  if (state.vision && !state.vision.ready) return "🧍 Get set — hold still…";
   return statusText(state.detectMode);
-}
-
-function onVisionSwing(k) {
-  if (state.mode !== "frame") return;
-  const player = currentPlayer();
-  const park = BALLPARKS[state.parkKey];
-  playFlight(computeHit(player, park, { vision: k }));
 }
 
 function manualSwing() {
   if (state.mode !== "frame") return;
   if (state.sensor) state.sensor.disarm();
-  if (state.vision) state.vision.disarm();
   // predictable test hit: decent-ish contact
   const peak = 0.3 + Math.random() * 0.65;
   playFlight(computeHit(currentPlayer(), BALLPARKS[state.parkKey], { peak }));
@@ -901,11 +945,59 @@ function manualSwing() {
 function endGame() {
   if (state.anim) cancelAnimationFrame(state.anim);
   if (state.sensor) state.sensor.stop();
-  if (state.vision) state.vision.stop();
-  state.sensor = null; state.vision = null;
+  if (state.aiv) state.aiv.stop();
+  state.sensor = null; state.aiv = null;
   state.sensorOn = false;
   showScreen("setupScreen");
   renderPlayerList();
+}
+
+/* ----------------------- Game-setup (gear) ---------------------- */
+function fillSelect(sel, obj, current) {
+  sel.innerHTML = "";
+  for (const [k, v] of Object.entries(obj)) {
+    const o = document.createElement("option");
+    o.value = k;
+    o.textContent = (v.emoji ? v.emoji + " " : "") + v.name;
+    if (k === current) o.selected = true;
+    sel.appendChild(o);
+  }
+}
+function updateNetVisibility() {
+  const env = ENVIRONMENTS[state.env];
+  const wrap = document.getElementById("netWrap");
+  if (wrap) wrap.style.display = (env && env.net) ? "flex" : "none";
+}
+function saveGear() {
+  localStorage.setItem("dinger_gear", JSON.stringify({
+    env: state.env, netFt: state.netFt, ballKey: state.ballKey, batKey: state.batKey,
+  }));
+}
+function loadGear() {
+  let g = {};
+  try { g = JSON.parse(localStorage.getItem("dinger_gear")) || {}; } catch {}
+  state.env = ENVIRONMENTS[g.env] ? g.env : DEFAULT_GEAR.env;
+  state.netFt = (g.netFt != null) ? g.netFt : DEFAULT_GEAR.netFt;
+  state.ballKey = BALL_TYPES[g.ballKey] ? g.ballKey : DEFAULT_GEAR.ball;
+  state.batKey = BAT_TYPES[g.batKey] ? g.batKey : DEFAULT_GEAR.bat;
+}
+function wireGear() {
+  const envSel = $("#fEnv"), ballSel = $("#fBall"), batSel = $("#fBat"), netInput = $("#fNet");
+  fillSelect(envSel, ENVIRONMENTS, state.env);
+  fillSelect(ballSel, BALL_TYPES, state.ballKey);
+  fillSelect(batSel, BAT_TYPES, state.batKey);
+  if (!state.netFt) state.netFt = ENVIRONMENTS[state.env].defaultNet || 20;
+  netInput.value = state.netFt;
+  envSel.onchange = () => {
+    state.env = envSel.value;
+    const env = ENVIRONMENTS[state.env];
+    if (env && env.net) { state.netFt = state.netFt || env.defaultNet; netInput.value = state.netFt; }
+    updateNetVisibility(); saveGear();
+  };
+  ballSel.onchange = () => { state.ballKey = ballSel.value; saveGear(); };
+  batSel.onchange = () => { state.batKey = batSel.value; saveGear(); };
+  netInput.oninput = () => { state.netFt = clamp(parseInt(netInput.value) || 0, 5, 120); saveGear(); };
+  updateNetVisibility();
 }
 
 /* ----------------------- Add-player form ------------------------ */
@@ -936,12 +1028,14 @@ function wireForm() {
 /* ---------------------------- Boot ------------------------------ */
 function boot() {
   loadProfiles();
+  loadGear();
   state.playerId = localStorage.getItem(LS_LAST) || state.profiles[0]?.id || null;
-  state.detectMode = localStorage.getItem("dinger_mode") || "fusion";
-  if (!DETECT_MODES.some(m => m.key === state.detectMode)) state.detectMode = "fusion";
+  state.detectMode = localStorage.getItem("dinger_mode") || "ai";
+  if (!DETECT_MODES.some(m => m.key === state.detectMode)) state.detectMode = "ai";
   renderPlayerList();
   renderModeList();
   renderParkList();
+  wireGear();
   wireForm();
   $("#fEV").value = defaultEVForAge(parseInt($("#fAge").value) || 10);
 
