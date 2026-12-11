@@ -55,9 +55,13 @@
       <h2>4. Game setup</h2>
       <div class="form-grid">
         <label>Where are you hitting? <select id="fEnv"></select></label>
+        <label class="check" id="useNetWrap">
+          <input type="checkbox" id="fUseNet" />
+          📏 I'm hitting into a net — measure real exit velo
+        </label>
         <label id="netWrap">Distance to net (ft)
           <input id="fNet" type="number" min="5" max="120" value="20" />
-          <small>📏 Measure it once — this lets the app read your real exit velo from the crack&rarr;net timing.</small>
+          <small>Measure tee-to-net once. The app times the crack&rarr;net thud to read your real exit velo.</small>
         </label>
         <label>Ball <select id="fBall"></select></label>
         <label>Bat <select id="fBat"></select></label>

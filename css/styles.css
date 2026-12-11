@@ -56,6 +56,8 @@ body{
 .form-grid input,.form-grid select{background:#0b1422;border:1px solid var(--line);border-radius:8px;color:var(--text);padding:10px;font-size:16px;}
 .form-grid input:focus,.form-grid select:focus{outline:none;border-color:var(--green);}
 .form-grid small{color:var(--muted);font-size:11px;}
+.form-grid label.check{grid-column:1 / -1;flex-direction:row;align-items:center;gap:10px;color:var(--text);font-size:14px;font-weight:600;cursor:pointer;}
+.form-grid label.check input{width:20px;height:20px;accent-color:var(--green);flex:0 0 auto;}
 
 .btn{border:none;border-radius:12px;font-weight:800;cursor:pointer;color:#06101f;}
 .btn.ghost{background:transparent;border:1px solid var(--green);color:var(--green);padding:10px 16px;}

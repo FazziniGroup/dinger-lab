@@ -1,19 +1,23 @@
 // Dinger Lab — AudioWorklet onset detector (runs on the dedicated audio thread).
 // Inspects EVERY sample (48kHz → 20.8µs resolution) for the sharp rising edge
-// of a transient — the bat "crack" and the net "thud". Posts each onset with a
-// sample-accurate timestamp on the AudioContext clock, so the main thread can
-// time the crack→thud gap to <0.1 mph of exit-velo error (vs ~7.6 mph when the
-// old code polled at requestAnimationFrame's ~16ms).
+// of a transient — the bat "crack" and the net "thud" — and posts each with a
+// sample-accurate timestamp so the main thread can time the crack→thud gap.
+//
+// IMPORTANT: detection is GAIN-INDEPENDENT. Phones (esp. iOS with auto-gain
+// off, or while screen-recording) hand the page very low audio levels, so a
+// fixed loudness threshold misses almost every crack. Instead we flag a sample
+// as an onset when it spikes to many times the rolling noise floor (SNR) — that
+// works whether the crack arrives at 0.02 or 0.5.
 
 class OnsetDetector extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.ambient = 0.005;        // slow noise-floor estimate
-    this.lastOnsetFrame = -1e12; // for refractory gating
-    this.levelPeak = 0;
+    this.ambient = 0.002;        // slow noise-floor estimate
+    this.lastOnsetFrame = -1e12; // refractory gating
+    this.blockPeak = 0;
     this.blockCount = 0;
-    this.absFloor = 0.07;        // minimum |x| to even consider an onset
-    this.ratio = 4.5;            // |x| must exceed ambient * ratio
+    this.absFloor = 0.006;       // digital-silence guard (just above noise)
+    this.snrTrigger = 5.0;       // |x| must exceed ambient * this to be an onset
     this.refractorySec = 0.012;  // ≥12ms between reported onsets
   }
 
@@ -21,30 +25,32 @@ class OnsetDetector extends AudioWorkletProcessor {
     const ch = inputs[0] && inputs[0][0];
     if (!ch) return true;
     const sr = sampleRate;
-    const baseFrame = currentFrame;   // sample index of this block's first sample
-    let peak = this.levelPeak;
+    const baseFrame = currentFrame;
+    let peak = this.blockPeak;
 
     for (let i = 0; i < ch.length; i++) {
       const x = ch[i];
       const a = x < 0 ? -x : x;
       if (a > peak) peak = a;
-      // very slow ambient floor so a loud room doesn't blind us
-      this.ambient = this.ambient * 0.99995 + a * 0.00005;
-      const thr = this.absFloor > this.ambient * this.ratio ? this.absFloor : this.ambient * this.ratio;
-      if (a > thr) {
+      // update the slow floor (fast when quiet, barely at all on a spike)
+      this.ambient = this.ambient * 0.9999 + a * 0.0001;
+      const amb = this.ambient < 1e-6 ? 1e-6 : this.ambient;
+      if (a > this.absFloor && a > amb * this.snrTrigger) {
         const frame = baseFrame + i;
         if ((frame - this.lastOnsetFrame) / sr > this.refractorySec) {
           this.lastOnsetFrame = frame;
-          this.port.postMessage({ type: "onset", t: frame / sr, strength: a > 1 ? 1 : a });
+          this.port.postMessage({ type: "onset", t: frame / sr, snr: a / amb, a });
         }
       }
     }
 
-    // throttled level for the on-screen VU meter (~every 8 blocks ≈ 21ms)
-    this.levelPeak = peak;
+    // throttled, BOOSTED level for the VU meter (~every 8 blocks ≈ 21ms) so the
+    // bar actually shows activity at low input gain.
+    this.blockPeak = peak;
     if ((this.blockCount++ & 7) === 0) {
-      this.port.postMessage({ type: "level", level: peak > 1 ? 1 : peak });
-      this.levelPeak = 0;
+      const boosted = peak * 10;
+      this.port.postMessage({ type: "level", level: boosted > 1 ? 1 : boosted });
+      this.blockPeak = 0;
     }
     return true;
   }

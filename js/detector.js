@@ -27,8 +27,10 @@ class SwingSensor {
     this.listenNet = false;
     this.netWindowMs = 900;    // max plausible crack→thud gap
     this.netMinMs = 60;        // ignore the bat's own ring right after contact
-    this.crackMin = 0.18;      // a crack must be at least this loud to start timing
-    this.thudMin = 0.07;       // the net thud can be softer
+    // Detection is gain-independent: a crack is a sharp SPIKE relative to the
+    // rolling noise floor, so it works at any mic input level.
+    this.crackSnr = 7;         // crack = this many × the noise floor
+    this.thudSnr = 3;          // the net thud is softer
 
     this._pending = null;      // { t, peak } crack awaiting its thud
     this._netTimer = null;
@@ -89,17 +91,18 @@ class SwingSensor {
     if (m.type === "level") {
       if (this.onLevel) this.onLevel(m.level);
     } else if (m.type === "onset") {
-      this._onOnset(m.t, m.strength);
+      this._onOnset(m.t, m.snr, m.a);
     }
   }
 
-  _onOnset(t, strength) {
+  // t: seconds (AudioContext clock), snr: spike height vs noise floor, a: raw |x|
+  _onOnset(t, snr, a) {
     if (!this.running) return;
 
     if (this.listenNet && this._pending) {
       // We heard the crack; is this the net thud?
       const dt = (t - this._pending.t) * 1000;
-      if (strength >= this.thudMin && dt >= this.netMinMs && dt <= this.netWindowMs) {
+      if (snr >= this.thudSnr && dt >= this.netMinMs && dt <= this.netWindowMs) {
         const crack = this._pending; this._pending = null;
         if (this._netTimer) { clearTimeout(this._netTimer); this._netTimer = null; }
         this.lastHitAt = t; this.disarm();
@@ -112,10 +115,12 @@ class SwingSensor {
 
     if (!this.armed) return;
     if (t - this.lastHitAt < 0.6) return;        // debounce one swing
-    if (strength < this.crackMin) return;         // not a real crack
+    if (snr < this.crackSnr) return;              // not a sharp enough spike
 
+    // Map crack sharpness (SNR) → a 0..1 contact-quality signal, gain-independent.
+    const peak = Math.max(0.3, Math.min(1, 0.3 + (snr - this.crackSnr) / 40 * 0.7));
     if (this.listenNet) {
-      this._pending = { t, peak: strength };
+      this._pending = { t, peak };
       this._netTimer = setTimeout(() => {
         if (!this._pending) return;
         const crack = this._pending; this._pending = null; this._netTimer = null;
@@ -124,7 +129,7 @@ class SwingSensor {
       }, this.netWindowMs + 60);
     } else {
       this.lastHitAt = t; this.disarm();
-      if (this.onContact) this.onContact(strength, { netMs: null });
+      if (this.onContact) this.onContact(peak, { netMs: null });
     }
   }
 
@@ -146,11 +151,13 @@ class SwingSensor {
       const a = Math.abs(this.data[i]);
       if (a > peak) peak = a;
     }
-    this.ambient = this.ambient * 0.995 + (peak / 8) * 0.005;
-    if (this.onLevel) this.onLevel(Math.min(1, peak));
-    // Reuse the exact same onset handling as the worklet, in context seconds.
-    if (peak > Math.max(this.absFloorFb || 0.07, this.ambient * 4.5)) {
-      this._onOnset(this._now(), Math.min(1, peak));
+    this.ambient = this.ambient * 0.999 + peak * 0.001;
+    const amb = Math.max(1e-6, this.ambient);
+    if (this.onLevel) this.onLevel(Math.min(1, peak * 10));   // boosted so the bar shows
+    // Same SNR-based handling as the worklet, in context seconds (coarser timing).
+    const snr = peak / amb;
+    if (peak > 0.006 && snr > this.crackSnr * 0.7) {
+      this._onOnset(this._now(), snr, peak);
     }
     this._raf = requestAnimationFrame(() => this._loop());
   }

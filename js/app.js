@@ -12,6 +12,7 @@ const state = {
   detectMode: "ai",       // 'ai' | 'sound' | 'manual'
   // game setup (gear)
   env: "tee",
+  useNet: true,
   netFt: 0,
   ballKey: "baseball",
   batKey: "usssa",
@@ -123,8 +124,7 @@ function computeHit(player, park, opts) {
   hit.measured = measured;
   hit.grade = gradeContact(exitVelo, maxEV);
   hit.result = classifyResult(hit, park);
-  const env = ENVIRONMENTS[state.env];
-  hit.netFt = (env && env.net && state.netFt) ? state.netFt : null;
+  hit.netFt = (state.useNet && state.netFt) ? state.netFt : null;
   if (vision) {
     hit.vision = { batSpeedMph: Math.round(exitVelo * 0.78), attackAngleDeg: Math.round(vision.attackAngleDeg) };
   }
@@ -985,8 +985,7 @@ async function startGame() {
   const mode = state.detectMode;
   const useSound = (mode === "ai" || mode === "sound");
   const useAI = (mode === "ai");
-  const env = ENVIRONMENTS[state.env];
-  const listenNet = !!(env && env.net && state.netFt);
+  const listenNet = !!(state.useNet && state.netFt);
 
   // SWING button only matters in manual mode.
   $("#swingBtn").style.display = (mode === "manual") ? "block" : "none";
@@ -1086,36 +1085,33 @@ function fillSelect(sel, obj, current) {
   }
 }
 function updateNetVisibility() {
-  const env = ENVIRONMENTS[state.env];
   const wrap = document.getElementById("netWrap");
-  if (wrap) wrap.style.display = (env && env.net) ? "flex" : "none";
+  if (wrap) wrap.style.display = state.useNet ? "flex" : "none";
 }
 function saveGear() {
   localStorage.setItem("dinger_gear", JSON.stringify({
-    env: state.env, netFt: state.netFt, ballKey: state.ballKey, batKey: state.batKey,
+    env: state.env, useNet: state.useNet, netFt: state.netFt, ballKey: state.ballKey, batKey: state.batKey,
   }));
 }
 function loadGear() {
   let g = {};
   try { g = JSON.parse(localStorage.getItem("dinger_gear")) || {}; } catch {}
   state.env = ENVIRONMENTS[g.env] ? g.env : DEFAULT_GEAR.env;
+  state.useNet = (g.useNet != null) ? !!g.useNet : true;
   state.netFt = (g.netFt != null) ? g.netFt : DEFAULT_GEAR.netFt;
   state.ballKey = BALL_TYPES[g.ballKey] ? g.ballKey : DEFAULT_GEAR.ball;
   state.batKey = BAT_TYPES[g.batKey] ? g.batKey : DEFAULT_GEAR.bat;
 }
 function wireGear() {
-  const envSel = $("#fEnv"), ballSel = $("#fBall"), batSel = $("#fBat"), netInput = $("#fNet");
+  const envSel = $("#fEnv"), ballSel = $("#fBall"), batSel = $("#fBat"), netInput = $("#fNet"), useNet = $("#fUseNet");
   fillSelect(envSel, ENVIRONMENTS, state.env);
   fillSelect(ballSel, BALL_TYPES, state.ballKey);
   fillSelect(batSel, BAT_TYPES, state.batKey);
-  if (!state.netFt) state.netFt = ENVIRONMENTS[state.env].defaultNet || 20;
+  if (!state.netFt) state.netFt = 20;
   netInput.value = state.netFt;
-  envSel.onchange = () => {
-    state.env = envSel.value;
-    const env = ENVIRONMENTS[state.env];
-    if (env && env.net) { state.netFt = state.netFt || env.defaultNet; netInput.value = state.netFt; }
-    updateNetVisibility(); saveGear();
-  };
+  useNet.checked = state.useNet;
+  envSel.onchange = () => { state.env = envSel.value; saveGear(); };
+  useNet.onchange = () => { state.useNet = useNet.checked; updateNetVisibility(); saveGear(); };
   ballSel.onchange = () => { state.ballKey = ballSel.value; saveGear(); };
   batSel.onchange = () => { state.batKey = batSel.value; saveGear(); };
   netInput.oninput = () => { state.netFt = clamp(parseInt(netInput.value) || 0, 5, 120); saveGear(); };
