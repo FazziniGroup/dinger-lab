@@ -26,6 +26,9 @@ const state = {
   lastDets: [],           // latest object detections (if COCO used)
   lastBatPath: [],
   anim: null,
+  // diagnostics (on by default during the test phase; tap status chip to hide)
+  showDiag: true,
+  diag: { dtMs: null, ev: null, measured: false, attack: null, swings: 0 },
 };
 
 /* ----------------------- Player profiles ------------------------- */
@@ -827,6 +830,12 @@ function showResult(hit) {
   const bits = [hit.measured ? "📏 Measured exit velo" : "≈ Estimated"];
   if (hit.netFt) bits.push("net @ " + hit.netFt + "′");
   meta.textContent = bits.join("  ·  ");
+  // diagnostics snapshot
+  state.diag.ev = Math.round(hit.exitVeloMph);
+  state.diag.measured = hit.measured;
+  state.diag.attack = hit.vision ? hit.vision.attackAngleDeg : null;
+  state.diag.swings++;
+  updateDiag();
 }
 function hideResult() { $("#resultCard").className = "result-card"; }
 
@@ -907,6 +916,47 @@ function renderFrameHUD() {
   if (state.pose) ai = { pose: state.lastPose, video: cam };
   else if (state.aiv) ai = { dets: state.lastDets, batPath: state.lastBatPath, video: cam };
   stadium.drawFrameHUD(state.lastLevel, state.detectMode, ai);
+  updateDiag();
+}
+
+// Live subsystem readout so a real-phone test shows WHAT is/ isn't working.
+function updateDiag() {
+  const el = document.getElementById("diagPanel");
+  if (!el) return;
+  el.classList.toggle("show", !!state.showDiag);
+  if (!state.showDiag) return;
+
+  const s = state.sensor, d = state.diag;
+  const lines = [];
+  // audio engine
+  if (s) {
+    const eng = s.useWorklet ? '<b class="ok">AudioWorklet</b> (sample-accurate)' : '<span class="bad">rAF fallback</span> (±~8mph)';
+    lines.push("🎤 " + eng);
+    const bars = "▁▂▃▄▅▆▇█";
+    const lvl = bars[Math.min(7, Math.floor(state.lastLevel * 8))] || "▁";
+    lines.push("   level " + lvl + "  " + (s.listenNet ? "net@" + state.netFt + "ft" : "no-net"));
+  } else {
+    lines.push('🎤 <span class="bad">mic off</span>');
+  }
+  // pose
+  if (state.pose) {
+    const kps = state.lastPose && state.lastPose.keypoints || [];
+    const seen = kps.filter(k => (k.score || 0) > 0.3).length;
+    lines.push("🦴 pose " + (seen ? '<b class="ok">tracking</b> ' + seen + "/17 joints" : '<span class="bad">no body seen</span>'));
+  } else if (state.detectMode === "ai") {
+    lines.push('🦴 pose <span class="bad">not loaded</span>');
+  }
+  // last swing
+  if (d.swings) {
+    const tag = d.measured ? '<b class="ok">MEASURED</b>' : "estimated";
+    let line = "⚾ last: " + tag + "  EV " + (d.ev != null ? d.ev + "mph" : "—");
+    if (d.dtMs != null) line += "  Δt " + Math.round(d.dtMs) + "ms";
+    if (d.attack != null) line += "  attack " + d.attack + "°";
+    lines.push(line);
+  } else {
+    lines.push("⚾ swing to test…");
+  }
+  el.innerHTML = lines.join("\n");
 }
 
 async function startGame() {
@@ -974,6 +1024,7 @@ function onCrack(peak, info) {
   const player = currentPlayer();
   const park = BALLPARKS[state.parkKey];
   const netMs = info ? info.netMs : null;
+  state.diag.dtMs = netMs;
   // grab the swing's attack angle / tempo from the skeleton at contact
   const vision = state.pose ? state.pose.snapshot() : null;
   playFlight(computeHit(player, park, { peak, netMs, vision }));
@@ -1102,5 +1153,7 @@ function boot() {
   $("#playBtn").addEventListener("click", startGame);
   $("#backBtn").addEventListener("click", endGame);
   $("#swingBtn").addEventListener("click", manualSwing);
+  // tap the status chip to show/hide the diagnostics readout
+  $("#sensorStatus").addEventListener("click", () => { state.showDiag = !state.showDiag; updateDiag(); });
 }
 document.addEventListener("DOMContentLoaded", boot);

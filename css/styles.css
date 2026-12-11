@@ -132,6 +132,16 @@ body{
 .res-meta{margin-top:12px;font-size:10px;color:var(--muted);letter-spacing:1px;text-transform:uppercase;}
 .result-card.hr .res-meta{color:var(--green);}
 
+/* ---------------- Diagnostics overlay ---------------- */
+.diag{position:absolute;z-index:6;left:10px;top:calc(env(safe-area-inset-top) + 56px);
+  max-width:72vw;background:rgba(5,10,18,.82);border:1px solid rgba(140,198,63,.3);
+  border-radius:8px;padding:8px 10px;font:600 10px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;
+  color:#cfe0d0;letter-spacing:.3px;white-space:pre-wrap;pointer-events:none;display:none;backdrop-filter:blur(4px);}
+.diag.show{display:block;}
+.diag b{color:var(--green);}
+.diag .bad{color:var(--out);}
+.diag .ok{color:var(--green);}
+
 /* ---------------- Confetti ---------------- */
 .confetti-bit{position:absolute;top:30%;width:10px;height:14px;border-radius:2px;
   animation:fall 2.2s ease-in forwards;}
