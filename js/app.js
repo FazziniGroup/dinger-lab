@@ -179,6 +179,17 @@ function recordSwing(hit) {
     p.career = p.career || { swings: 0, hr: 0 };
     p.career.swings++;
     if (hit.result.hr) p.career.hr++;
+    // persistent per-swing log for progress/trends (cap to last 500)
+    p.log = p.log || [];
+    p.log.push({
+      t: Date.now(),
+      ev: Math.round(hit.exitVeloMph),
+      dist: Math.round(hit.carryFt),
+      la: Math.round(hit.launchAngleDeg),
+      hr: !!hit.result.hr,
+      measured: !!hit.measured,
+    });
+    if (p.log.length > 500) p.log = p.log.slice(-500);
     saveProfiles();
   }
   renderStats();
@@ -1136,6 +1147,78 @@ function wireForm() {
   });
 }
 
+/* ----------------------- Progress / stats ----------------------- */
+function openStats() {
+  const p = currentPlayer();
+  if (!p) { alert("Pick or add a player first!"); return; }
+  $("#statsName").textContent = p.name;
+  const log = p.log || [];
+  renderStatTiles(p, log);
+  drawTrend(log);
+  renderSessionList(log);
+  showScreen("statsScreen");
+}
+function renderStatTiles(p, log) {
+  const recent = log.slice(-20);
+  const avg = arr => arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : 0;
+  const measured = log.filter(s => s.measured).length;
+  const tiles = [
+    ["Best EV", (p.bestEV || 0) + " mph"],
+    ["Best Dist", (p.bestDist || 0) + "′"],
+    ["Avg EV (20)", avg(recent.map(s => s.ev)) + " mph"],
+    ["Swings", log.length],
+    ["Homers", log.filter(s => s.hr).length],
+    ["Measured", log.length ? Math.round(measured / log.length * 100) + "%" : "0%"],
+  ];
+  $("#statTiles").innerHTML = tiles.map(([l, v]) =>
+    `<div class="stat-tile"><span>${v}</span><label>${l}</label></div>`).join("");
+}
+function drawTrend(log) {
+  const canvas = $("#trendChart");
+  const data = log.slice(-30);
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth || 300, h = 150;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  const ctx = canvas.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  if (data.length < 2) {
+    ctx.fillStyle = "#8aa0bd"; ctx.font = "12px system-ui"; ctx.textAlign = "center";
+    ctx.fillText("Swing a few to see your trend", w / 2, h / 2); return;
+  }
+  const evs = data.map(s => s.ev);
+  const min = Math.min(...evs) - 3, max = Math.max(...evs) + 3;
+  const pad = { l: 30, r: 10, t: 12, b: 10 };
+  const X = i => pad.l + (w - pad.l - pad.r) * (i / (data.length - 1));
+  const Y = v => pad.t + (h - pad.t - pad.b) * (1 - (v - min) / (max - min || 1));
+  ctx.strokeStyle = "rgba(255,255,255,.08)"; ctx.fillStyle = "#8aa0bd"; ctx.font = "9px system-ui"; ctx.textAlign = "right";
+  [min, (min + max) / 2, max].forEach(v => {
+    const y = Y(v); ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(w - pad.r, y); ctx.stroke();
+    ctx.fillText(Math.round(v), pad.l - 4, y + 3);
+  });
+  ctx.strokeStyle = "#8cc63f"; ctx.lineWidth = 2;
+  ctx.beginPath(); data.forEach((s, i) => { const x = X(i), y = Y(s.ev); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke();
+  data.forEach((s, i) => {
+    ctx.fillStyle = s.measured ? "#8cc63f" : "#2f9ae0";
+    ctx.beginPath(); ctx.arc(X(i), Y(s.ev), 3, 0, Math.PI * 2); ctx.fill();
+  });
+}
+function renderSessionList(log) {
+  const wrap = $("#sessionList");
+  if (!log.length) { wrap.innerHTML = '<p class="empty">No swings logged yet — go hit some! ⚾️</p>'; return; }
+  const days = {};
+  for (const s of log) {
+    const key = new Date(s.t).toLocaleDateString();
+    (days[key] = days[key] || []).push(s);
+  }
+  wrap.innerHTML = Object.entries(days).reverse().map(([day, arr]) => {
+    const bestEV = Math.max(...arr.map(s => s.ev));
+    const bestDist = Math.max(...arr.map(s => s.dist));
+    const hrs = arr.filter(s => s.hr).length;
+    return `<div class="session-row"><div class="sday">${day}</div>
+      <div class="smeta">${arr.length} swings · ${bestEV} mph top · ${bestDist}′ · ${hrs} HR</div></div>`;
+  }).join("");
+}
+
 /* ---------------------------- Boot ------------------------------ */
 function boot() {
   loadProfiles();
@@ -1155,5 +1238,7 @@ function boot() {
   $("#swingBtn").addEventListener("click", manualSwing);
   // tap the status chip to show/hide the diagnostics readout
   $("#sensorStatus").addEventListener("click", () => { state.showDiag = !state.showDiag; updateDiag(); });
+  $("#progressBtn").addEventListener("click", openStats);
+  $("#statsBackBtn").addEventListener("click", () => { showScreen("setupScreen"); renderPlayerList(); });
 }
 document.addEventListener("DOMContentLoaded", boot);

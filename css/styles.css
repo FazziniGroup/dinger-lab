@@ -76,6 +76,23 @@ body{
 #netWrap{grid-column:1 / -1;}
 
 .howto{max-width:560px;margin:14px auto;color:var(--muted);font-size:13px;line-height:1.5;text-align:center;}
+.btn.ghost.full{display:block;width:100%;margin-top:12px;}
+
+/* ---------------- Stats / progress screen ---------------- */
+#statsScreen{overflow-y:auto;padding:env(safe-area-inset-top) 16px 40px;}
+.stat-tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;}
+.stat-tile{background:#0b1422;border:1px solid var(--line);border-top:2px solid var(--green);border-radius:10px;padding:12px 8px;text-align:center;}
+.stat-tile span{display:block;font-size:20px;font-weight:900;color:var(--green);font-variant-numeric:tabular-nums;}
+.stat-tile label{font-size:9px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;}
+.trend{width:100%;height:150px;display:block;}
+.chart-legend{font-size:11px;color:var(--muted);margin-top:8px;display:flex;gap:14px;align-items:center;justify-content:center;}
+.chart-legend .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;vertical-align:middle;}
+.chart-legend .dot.meas{background:var(--green);}
+.chart-legend .dot.est{background:var(--hit);}
+.session-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 4px;border-bottom:1px solid var(--line);}
+.session-row:last-child{border-bottom:none;}
+.session-row .sday{font-weight:800;font-size:14px;}
+.session-row .smeta{font-size:11px;color:var(--muted);text-align:right;}
 
 /* ---------------- Game screen ---------------- */
 #gameScreen{position:relative;background:#000;}

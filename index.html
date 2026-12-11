@@ -38,6 +38,7 @@
         </div>
         <button id="addPlayerBtn" class="btn ghost">Save player</button>
       </details>
+      <button id="progressBtn" class="btn ghost full">📊 View progress &amp; trends</button>
     </div>
 
     <div class="panel">
@@ -70,6 +71,27 @@
       camera + mic. Dinger Lab listens for the crack of the bat, then launches the
       ball into your park. No mic? Use the on-screen <b>SWING</b> button.
     </p>
+  </section>
+
+  <!-- ================= STATS SCREEN ================= -->
+  <section id="statsScreen" class="screen">
+    <header class="app-head">
+      <h1>📊 <span id="statsName">Progress</span></h1>
+      <p class="tag">Sessions &amp; trends</p>
+    </header>
+    <div class="panel">
+      <div id="statTiles" class="stat-tiles"></div>
+    </div>
+    <div class="panel">
+      <h2>Exit velo — recent swings</h2>
+      <canvas id="trendChart" class="trend"></canvas>
+      <p class="chart-legend"><span class="dot meas"></span> measured &nbsp; <span class="dot est"></span> estimated</p>
+    </div>
+    <div class="panel">
+      <h2>Sessions</h2>
+      <div id="sessionList"></div>
+    </div>
+    <button id="statsBackBtn" class="btn big">‹ Back</button>
   </section>
 
   <!-- ================= GAME SCREEN ================= -->
