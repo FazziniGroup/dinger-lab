@@ -237,10 +237,14 @@ class Stadium {
     ctx.moveTo(cx, cy - r - 10); ctx.lineTo(cx, cy - r + 10);
     ctx.moveTo(cx, cy + r - 10); ctx.lineTo(cx, cy + r + 10); ctx.stroke();
 
-    // AI overlay: skeleton (pose) or labeled boxes (object detection)
+    // AI overlay: skeleton (pose) + ball ring, or labeled boxes (object detection)
     if (ai && ai.video) {
-      if (ai.pose) this._drawPose(ai.pose, ai.video);
-      else this._drawAI(ai.dets || [], ai.batPath || [], ai.video);
+      if (ai.pose) {
+        this._drawPose(ai.pose, ai.video);
+        if (ai.dets && ai.dets.length) this._drawAI(ai.dets, [], ai.video);
+      } else {
+        this._drawAI(ai.dets || [], ai.batPath || [], ai.video);
+      }
     }
 
     // VU meter (modes that listen)
@@ -822,6 +826,8 @@ function showResult(hit) {
   const card = $("#resultCard");
   card.className = "result-card show " + r.cls;
   $("#resLabel").textContent = r.label;
+  const st = (hit.grade && hit.grade.stars) || 0;
+  $("#resStars").textContent = "★★★★★☆☆☆☆☆".slice(5 - st, 10 - st);
   $("#resDist").textContent = Math.round(hit.carryFt) + " ft";
   $("#resEV").textContent = Math.round(hit.exitVeloMph) + " mph";
   $("#resLA").textContent = Math.round(hit.launchAngleDeg) + "°";
@@ -924,7 +930,7 @@ function renderFrameHUD() {
   if (!stadium) return;
   const cam = document.getElementById("cam");
   let ai = null;
-  if (state.pose) ai = { pose: state.lastPose, video: cam };
+  if (state.pose) ai = { pose: state.lastPose, dets: state.lastDets, video: cam };
   else if (state.aiv) ai = { dets: state.lastDets, batPath: state.lastBatPath, video: cam };
   stadium.drawFrameHUD(state.lastLevel, state.detectMode, ai);
   updateDiag();
@@ -1012,6 +1018,15 @@ async function startGame() {
       };
       const ok = await state.pose.load();
       if (ok) state.pose.start(); else state.pose = null;
+
+      // low-rate ball finder (COCO-SSD) — rings the ball on the tee. Loads in
+      // the background so it never delays the skeleton; best-effort.
+      if (typeof AIVision !== "undefined") {
+        state.aiv = new AIVision(document.getElementById("cam"));
+        state.aiv.interval = 1200;            // the ball is static — no need to run fast
+        state.aiv.onDetections = (dets) => { state.lastDets = dets.filter(d => d.role === "ball"); };
+        state.aiv.load().then(okc => { if (okc && state.aiv) state.aiv.start(); else state.aiv = null; });
+      }
     }
     $("#sensorStatus").textContent = statusText(mode);
   } catch (e) {

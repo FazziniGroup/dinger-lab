@@ -132,7 +132,8 @@ body{
 .result-card.hr{border-color:var(--green);border-top-color:var(--green);box-shadow:0 0 50px rgba(140,198,63,.45);}
 .result-card.wall{border-top-color:#ffb300;}
 .result-card.foul{border-top-color:var(--out);}
-.res-label{font-size:24px;font-weight:900;margin-bottom:8px;text-transform:uppercase;letter-spacing:1px;color:var(--hit);}
+.res-label{font-size:24px;font-weight:900;margin-bottom:4px;text-transform:uppercase;letter-spacing:1px;color:var(--hit);}
+.res-stars{font-size:18px;letter-spacing:3px;color:var(--green);margin-bottom:8px;}
 .result-card.hr .res-label{color:var(--green);text-shadow:0 0 20px rgba(140,198,63,.6);}
 .result-card.wall .res-label{color:#ffb300;}
 .result-card.foul .res-label{color:var(--out);}
