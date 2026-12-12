@@ -21,6 +21,7 @@ const state = {
   pose: null,             // skeletal pose tracking (PoseSensor / MoveNet)
   aiv: null,              // object detection (AIVision / COCO-SSD) — reserved for ball stage
   sensorOn: false,
+  live: false,            // user has tapped START HITTING (else skeleton-only, no hits)
   mode: "frame",          // 'frame' | 'flight' | 'result'
   session: null,          // { swings:[], count, maxDist, hr, bestEV }
   lastLevel: 0,
@@ -1005,9 +1006,10 @@ function showScreen(id) {
 
 function statusText(mode) {
   if (mode === "manual") return "👆 Tap SWING to hit";
+  if (!state.live) return (mode === "ai") ? "🦴 Skeleton + bat path · tap START HITTING" : "⏸ Paused · tap START HITTING";
   const net = state.sensor && state.sensor.listenNet;
-  if (mode === "ai") return net ? "🤖 Watching — swing into the net!" : "🤖 Watching — swing away!";
-  return net ? "🎤 Listening — swing into the net!" : "🎤 Listening for the crack — swing away!";
+  if (mode === "ai") return net ? "🟢 LIVE — swing into the net!" : "🟢 LIVE — swing away!";
+  return net ? "🟢 LIVE — swing into the net!" : "🟢 LIVE — listening for the crack!";
 }
 
 function renderFrameHUD() {
@@ -1082,8 +1084,10 @@ async function startGame() {
   const useAI = (mode === "ai");
   const listenNet = !!(state.useNet && state.netFt);
 
-  // SWING button only matters in manual mode.
+  // Enter skeleton-only (no hits) until the user taps START HITTING.
+  state.live = false;
   $("#swingBtn").style.display = (mode === "manual") ? "block" : "none";
+  $("#goLiveBtn").style.display = (mode === "manual") ? "none" : "block";
 
   // One getUserMedia (SwingSensor) provides both the camera feed and the mic.
   state.sensor = new SwingSensor();
@@ -1097,7 +1101,7 @@ async function startGame() {
     await state.sensor.start(document.getElementById("cam"));
     state.sensorOn = true;
     state.replay = new ReplayRecorder(document.getElementById("cam"));
-    if (useSound) state.sensor.arm(); else state.sensor.disarm();
+    state.sensor.disarm();   // stays disarmed until the user taps START HITTING
 
     if (useAI && typeof PoseSensor !== "undefined") {
       state.pose = new PoseSensor(document.getElementById("cam"));
@@ -1122,20 +1126,36 @@ async function startGame() {
   } catch (e) {
     state.sensorOn = false;
     $("#swingBtn").style.display = "block";   // fall back to the button
+    $("#goLiveBtn").style.display = "none";
     $("#sensorStatus").textContent = "📷 Camera/mic off — use the SWING button";
     renderFrameHUD();
   }
 }
 
+// Toggle live hit-detection on/off (skeleton-only when off).
+function setLive(on) {
+  state.live = !!(on && state.sensorOn);
+  const btn = $("#goLiveBtn");
+  if (state.live) {
+    const m = state.detectMode;
+    if ((m === "ai" || m === "sound") && state.mode === "frame" && state.sensor) state.sensor.arm();
+    btn.textContent = "⏸ PAUSE"; btn.classList.add("live");
+  } else {
+    if (state.sensor) state.sensor.disarm();
+    btn.textContent = "▶︎ START HITTING"; btn.classList.remove("live");
+  }
+  if (state.mode === "frame") $("#sensorStatus").textContent = sensorReadyText();
+}
+
 function rearmSensors() {
-  if (!state.sensorOn) return;
+  if (!state.sensorOn || !state.live) return;
   const mode = state.detectMode;
   if (mode === "ai" || mode === "sound") state.sensor && state.sensor.arm();
   // AI detection runs continuously as an overlay — no re-arm needed.
 }
 
 function onCrack(peak, info) {
-  if (state.mode !== "frame") return;
+  if (state.mode !== "frame" || !state.live) return;
   const player = currentPlayer();
   const park = BALLPARKS[state.parkKey];
   const netMs = info ? info.netMs : null;
@@ -1342,5 +1362,6 @@ function boot() {
   $("#sensorStatus").addEventListener("click", () => { state.showDiag = !state.showDiag; updateDiag(); });
   $("#progressBtn").addEventListener("click", openStats);
   $("#statsBackBtn").addEventListener("click", () => { showScreen("setupScreen"); renderPlayerList(); });
+  $("#goLiveBtn").addEventListener("click", () => setLive(!state.live));
 }
 document.addEventListener("DOMContentLoaded", boot);

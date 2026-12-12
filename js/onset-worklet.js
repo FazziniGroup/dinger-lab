@@ -12,13 +12,17 @@
 class OnsetDetector extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.ambient = 0.002;        // slow noise-floor estimate
+    this.ambient = 0.003;        // slow noise-floor estimate
+    this.fast = 0.003;           // fast ~1ms envelope (recent level)
     this.lastOnsetFrame = -1e12; // refractory gating
     this.blockPeak = 0;
     this.blockCount = 0;
-    this.absFloor = 0.006;       // digital-silence guard (just above noise)
-    this.snrTrigger = 5.0;       // |x| must exceed ambient * this to be an onset
-    this.refractorySec = 0.012;  // ≥12ms between reported onsets
+    this.absFloor = 0.02;        // must be at least this loud (rejects quiet rustle)
+    this.snrTrigger = 4.0;       // |x| must exceed the slow floor by this much
+    this.transientRatio = 3.0;   // AND jump this far above the preceding ~1ms —
+                                 // the sharp RISE is what separates a crack from
+                                 // gradual movement/clothing/wind noise.
+    this.refractorySec = 0.02;   // ≥20ms between reported onsets
   }
 
   process(inputs) {
@@ -32,16 +36,19 @@ class OnsetDetector extends AudioWorkletProcessor {
       const x = ch[i];
       const a = x < 0 ? -x : x;
       if (a > peak) peak = a;
-      // update the slow floor (fast when quiet, barely at all on a spike)
+      const prevFast = this.fast;                    // level over the preceding ~1ms
       this.ambient = this.ambient * 0.9999 + a * 0.0001;
       const amb = this.ambient < 1e-6 ? 1e-6 : this.ambient;
-      if (a > this.absFloor && a > amb * this.snrTrigger) {
+      // onset = loud enough AND a sharp spike vs both the slow floor and the
+      // immediately-preceding level (a true transient, not a gradual sound).
+      if (a > this.absFloor && a > amb * this.snrTrigger && a > prevFast * this.transientRatio) {
         const frame = baseFrame + i;
         if ((frame - this.lastOnsetFrame) / sr > this.refractorySec) {
           this.lastOnsetFrame = frame;
           this.port.postMessage({ type: "onset", t: frame / sr, snr: a / amb, a });
         }
       }
+      this.fast = prevFast + (a - prevFast) * 0.02;  // ~1ms time constant
     }
 
     // throttled, BOOSTED level for the VU meter (~every 8 blocks ≈ 21ms) so the
