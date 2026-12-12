@@ -29,6 +29,13 @@ class PoseSensor {
     this.wristPath = [];         // [{x,y,t}] dominant-wrist history (video px)
     this.onPose = null;          // cb({keypoints, box, wristPath})
     this.onStatus = null;        // cb(string)
+    // visual swing detection (fires a hit from the SWING — no mic needed)
+    this.onSwing = null;         // cb(kinematics)
+    this.armed = false;          // only detect when the user is "live"
+    this.lastSwingAt = 0;
+    this._swinging = false;
+    this._peak = 0;
+    this.swingStart = 0.9;       // wrist speed (video-widths/sec) that begins a swing
   }
 
   async load() {
@@ -88,8 +95,32 @@ class PoseSensor {
     if (wrist) {
       this.wristPath.push({ x: wrist.x, y: wrist.y, t });
       while (this.wristPath.length && t - this.wristPath[0].t > 900) this.wristPath.shift();
+      if (this.armed) this._detectSwing(t);
     }
     if (this.onPose) this.onPose({ keypoints: kps, box, wristPath: this.wristPath });
+  }
+
+  // Fire a hit from the SWING itself (fast wrist through the zone) — no mic needed.
+  _detectSwing(t) {
+    const n = this.wristPath.length;
+    if (n < 2) return;
+    const a = this.wristPath[n - 2], b = this.wristPath[n - 1];
+    const dt = (b.t - a.t) / 1000 || 0.03;
+    const vw = this.video.videoWidth || 1280;
+    const spn = (Math.hypot(b.x - a.x, b.y - a.y) / dt) / vw;  // video-widths / sec
+    if (!this._swinging) {
+      if (spn > this.swingStart) { this._swinging = true; this._peak = spn; }
+    } else if (spn > this._peak) {
+      this._peak = spn;
+    } else if (spn < this._peak * 0.45) {
+      // speed collapsed after a fast pass → swing completed (≈ contact)
+      this._swinging = false;
+      if (this._peak > this.swingStart && t - this.lastSwingAt > 1100) {
+        this.lastSwingAt = t;
+        const k = this.snapshot();
+        if (k && this.onSwing) this.onSwing(k);
+      }
+    }
   }
 
   _pickWrist(lw, rw) {

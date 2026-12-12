@@ -980,7 +980,7 @@ const SENSITIVITY = {
 };
 
 const DETECT_MODES = [
-  { key: "ai", emoji: "🤖", name: "AI Auto — See + Hear (RECOMMENDED)", desc: "On-device AI tracks the batter's full skeleton + bat path and reads attack angle. Just swing — it fires the instant the mic hears contact. No buttons." },
+  { key: "ai", emoji: "🤖", name: "AI Auto — See + Hear (RECOMMENDED)", desc: "Tracks your skeleton + bat path and FIRES THE HIT FROM YOUR SWING — works even when the iOS mic delivers nothing. If the net mic-timing works too, you also get measured exit velo." },
   { key: "sound", emoji: "🔊", name: "Sound only", desc: "Just listens for the crack. Fast on any phone, no AI download." },
   { key: "manual", emoji: "👆", name: "Manual tap", desc: "No mic or AI — tap the SWING button to simulate a hit. Great for demos." },
 ];
@@ -1018,7 +1018,7 @@ function statusText(mode) {
   if (mode === "manual") return "👆 Tap SWING to hit";
   if (!state.live) return (mode === "ai") ? "🦴 Skeleton + bat path · tap START HITTING" : "⏸ Paused · tap START HITTING";
   const net = state.sensor && state.sensor.listenNet;
-  if (mode === "ai") return net ? "🟢 LIVE — swing into the net!" : "🟢 LIVE — swing away!";
+  if (mode === "ai") return "🟢 LIVE — take your swings!";
   return net ? "🟢 LIVE — swing into the net!" : "🟢 LIVE — listening for the crack!";
 }
 
@@ -1060,7 +1060,8 @@ function updateDiag() {
   if (state.pose) {
     const kps = state.lastPose && state.lastPose.keypoints || [];
     const seen = kps.filter(k => (k.score || 0) > 0.3).length;
-    lines.push("🦴 pose " + (seen ? '<b class="ok">tracking</b> ' + seen + "/17 joints" : '<span class="bad">no body seen</span>'));
+    lines.push("🦴 pose " + (seen ? '<b class="ok">tracking</b> ' + seen + "/17" : '<span class="bad">no body seen</span>')
+      + (state.pose.armed ? ' · <b class="ok">swing-trigger ON</b>' : " · (tap START HITTING)"));
   } else if (state.detectMode === "ai") {
     lines.push('🦴 pose <span class="bad">not loaded</span>');
   }
@@ -1121,6 +1122,7 @@ async function startGame() {
         state.lastPose = data;
         if (state.mode === "frame") renderFrameHUD();
       };
+      state.pose.onSwing = (k) => onVisionSwing(k);   // visual hit trigger (no mic needed)
       const ok = await state.pose.load();
       if (ok) state.pose.start(); else state.pose = null;
 
@@ -1150,9 +1152,11 @@ function setLive(on) {
   if (state.live) {
     const m = state.detectMode;
     if ((m === "ai" || m === "sound") && state.mode === "frame" && state.sensor) state.sensor.arm();
+    if (state.pose) state.pose.armed = true;   // visual swing detection on
     btn.textContent = "⏸ PAUSE"; btn.classList.add("live");
   } else {
     if (state.sensor) state.sensor.disarm();
+    if (state.pose) state.pose.armed = false;
     btn.textContent = "▶︎ START HITTING"; btn.classList.remove("live");
   }
   if (state.mode === "frame") $("#sensorStatus").textContent = sensorReadyText();
@@ -1210,15 +1214,26 @@ function rearmSensors() {
   // AI detection runs continuously as an overlay — no re-arm needed.
 }
 
-function onCrack(peak, info) {
+// Single entry point for a hit — audio crack OR visual swing, shared debounce.
+function triggerHit(opts) {
   if (state.mode !== "frame" || !state.live) return;
-  const player = currentPlayer();
-  const park = BALLPARKS[state.parkKey];
+  const now = performance.now();
+  if (now - (state._lastHitAt || 0) < 1200) return;   // one hit per swing
+  state._lastHitAt = now;
+  state.diag.dtMs = (opts.netMs != null) ? opts.netMs : null;
+  playFlight(computeHit(currentPlayer(), BALLPARKS[state.parkKey], opts));
+}
+
+// Mic heard a crack (best case: measured EV in a net).
+function onCrack(peak, info) {
   const netMs = info ? info.netMs : null;
-  state.diag.dtMs = netMs;
-  // grab the swing's attack angle / tempo from the skeleton at contact
   const vision = state.pose ? state.pose.snapshot() : null;
-  playFlight(computeHit(player, park, { peak, netMs, vision }));
+  triggerHit({ peak, netMs, vision });
+}
+
+// Camera saw a swing — fires even when the iOS mic delivers nothing.
+function onVisionSwing(k) {
+  triggerHit({ vision: k, peak: 0.6 });   // estimated EV (no audio measurement)
 }
 
 let _statusTimer = null;
