@@ -16,6 +16,7 @@ const state = {
   netFt: 0,
   ballKey: "baseball",
   batKey: "usssa",
+  sensitivity: "med",     // crack-detection sensitivity: low | med | high
   sensor: null,           // audio (SwingSensor)
   replay: null,           // rolling frame buffer for slow-mo swing replay
   pose: null,             // skeletal pose tracking (PoseSensor / MoveNet)
@@ -969,6 +970,13 @@ function deletePlayer(id) {
 }
 function escapeHtml(s) { return s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 
+// Crack-detection sensitivity presets (retunable live during a session).
+const SENSITIVITY = {
+  low:  { label: "Low (fewest false hits)",  crackSnr: 10, worklet: { absFloor: 0.035, snrTrigger: 6, transientRatio: 4.0 } },
+  med:  { label: "Medium (recommended)",     crackSnr: 7,  worklet: { absFloor: 0.020, snrTrigger: 4, transientRatio: 3.0 } },
+  high: { label: "High (catches soft hits)", crackSnr: 5,  worklet: { absFloor: 0.012, snrTrigger: 3, transientRatio: 2.2 } },
+};
+
 const DETECT_MODES = [
   { key: "ai", emoji: "🤖", name: "AI Auto — See + Hear (RECOMMENDED)", desc: "On-device AI tracks the batter's full skeleton + bat path and reads attack angle. Just swing — it fires the instant the mic hears contact. No buttons." },
   { key: "sound", emoji: "🔊", name: "Sound only", desc: "Just listens for the crack. Fast on any phone, no AI download." },
@@ -1101,6 +1109,7 @@ async function startGame() {
     await state.sensor.start(document.getElementById("cam"));
     state.sensorOn = true;
     state.replay = new ReplayRecorder(document.getElementById("cam"));
+    state.sensor.applySensitivity(SENSITIVITY[state.sensitivity]);
     state.sensor.disarm();   // stays disarmed until the user taps START HITTING
 
     if (useAI && typeof PoseSensor !== "undefined") {
@@ -1205,7 +1214,7 @@ function fillSelect(sel, obj, current) {
   for (const [k, v] of Object.entries(obj)) {
     const o = document.createElement("option");
     o.value = k;
-    o.textContent = (v.emoji ? v.emoji + " " : "") + v.name;
+    o.textContent = (v.emoji ? v.emoji + " " : "") + (v.name || v.label || k);
     if (k === current) o.selected = true;
     sel.appendChild(o);
   }
@@ -1216,7 +1225,8 @@ function updateNetVisibility() {
 }
 function saveGear() {
   localStorage.setItem("dinger_gear", JSON.stringify({
-    env: state.env, useNet: state.useNet, netFt: state.netFt, ballKey: state.ballKey, batKey: state.batKey,
+    env: state.env, useNet: state.useNet, netFt: state.netFt,
+    ballKey: state.ballKey, batKey: state.batKey, sensitivity: state.sensitivity,
   }));
 }
 function loadGear() {
@@ -1227,12 +1237,14 @@ function loadGear() {
   state.netFt = (g.netFt != null) ? g.netFt : DEFAULT_GEAR.netFt;
   state.ballKey = BALL_TYPES[g.ballKey] ? g.ballKey : DEFAULT_GEAR.ball;
   state.batKey = BAT_TYPES[g.batKey] ? g.batKey : DEFAULT_GEAR.bat;
+  state.sensitivity = SENSITIVITY[g.sensitivity] ? g.sensitivity : "med";
 }
 function wireGear() {
-  const envSel = $("#fEnv"), ballSel = $("#fBall"), batSel = $("#fBat"), netInput = $("#fNet"), useNet = $("#fUseNet");
+  const envSel = $("#fEnv"), ballSel = $("#fBall"), batSel = $("#fBat"), netInput = $("#fNet"), useNet = $("#fUseNet"), sensSel = $("#fSens");
   fillSelect(envSel, ENVIRONMENTS, state.env);
   fillSelect(ballSel, BALL_TYPES, state.ballKey);
   fillSelect(batSel, BAT_TYPES, state.batKey);
+  fillSelect(sensSel, SENSITIVITY, state.sensitivity);
   if (!state.netFt) state.netFt = 20;
   netInput.value = state.netFt;
   useNet.checked = state.useNet;
@@ -1240,6 +1252,11 @@ function wireGear() {
   useNet.onchange = () => { state.useNet = useNet.checked; updateNetVisibility(); saveGear(); };
   ballSel.onchange = () => { state.ballKey = ballSel.value; saveGear(); };
   batSel.onchange = () => { state.batKey = batSel.value; saveGear(); };
+  sensSel.onchange = () => {
+    state.sensitivity = sensSel.value;
+    if (state.sensor) state.sensor.applySensitivity(SENSITIVITY[state.sensitivity]);  // live
+    saveGear();
+  };
   netInput.oninput = () => { state.netFt = clamp(parseInt(netInput.value) || 0, 5, 120); saveGear(); };
   updateNetVisibility();
 }

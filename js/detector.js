@@ -76,6 +76,14 @@ class SwingSensor {
     return true;
   }
 
+  // Retune detection sensitivity at runtime (worklet + fallback + main-thread gate).
+  applySensitivity(cfg) {
+    if (!cfg) return;
+    if (cfg.crackSnr != null) this.crackSnr = cfg.crackSnr;
+    if (this.node && cfg.worklet) this.node.port.postMessage({ type: "config", ...cfg.worklet });
+    if (cfg.worklet) this._fbFloor = cfg.worklet.absFloor;   // for the fallback path
+  }
+
   // Only register cracks while "armed" (between swings), to avoid chatter.
   arm() { this.armed = true; }
   disarm() {
@@ -156,7 +164,7 @@ class SwingSensor {
     if (this.onLevel) this.onLevel(Math.min(1, peak * 10));   // boosted so the bar shows
     // Same SNR-based handling as the worklet, in context seconds (coarser timing).
     const snr = peak / amb;
-    if (peak > 0.006 && snr > this.crackSnr * 0.7) {
+    if (peak > (this._fbFloor || 0.02) && snr > this.crackSnr * 0.7) {
       this._onOnset(this._now(), snr, peak);
     }
     this._raf = requestAnimationFrame(() => this._loop());

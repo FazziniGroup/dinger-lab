@@ -23,6 +23,14 @@ class OnsetDetector extends AudioWorkletProcessor {
                                  // the sharp RISE is what separates a crack from
                                  // gradual movement/clothing/wind noise.
     this.refractorySec = 0.02;   // ≥20ms between reported onsets
+    // allow the main thread to retune sensitivity at runtime
+    this.port.onmessage = (e) => {
+      const c = e.data;
+      if (!c || c.type !== "config") return;
+      if (c.absFloor != null) this.absFloor = c.absFloor;
+      if (c.snrTrigger != null) this.snrTrigger = c.snrTrigger;
+      if (c.transientRatio != null) this.transientRatio = c.transientRatio;
+    };
   }
 
   process(inputs) {
