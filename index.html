@@ -39,6 +39,8 @@
         <button id="addPlayerBtn" class="btn ghost">Save player</button>
       </details>
       <button id="progressBtn" class="btn ghost full">📊 View progress &amp; trends</button>
+      <button id="analyzeBtn" class="btn ghost full">🎞️ Analyze a video (film review)</button>
+      <input id="videoFile" type="file" accept="video/*" hidden />
     </div>
 
     <div class="panel">
@@ -148,6 +150,9 @@
 
     <!-- start/pause hit detection (skeleton-only until you start) -->
     <button id="goLiveBtn" class="go-live">▶︎ START HITTING</button>
+
+    <!-- mark contact (video film-review mode) -->
+    <button id="markBtn" class="go-live" style="display:none">⏺ MARK HIT</button>
 
     <!-- diagnostics (tap the status chip to toggle) -->
     <div id="diagPanel" class="diag"></div>

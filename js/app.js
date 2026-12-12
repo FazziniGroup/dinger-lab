@@ -23,6 +23,8 @@ const state = {
   aiv: null,              // object detection (AIVision / COCO-SSD) — reserved for ball stage
   sensorOn: false,
   live: false,            // user has tapped START HITTING (else skeleton-only, no hits)
+  analyzing: false,       // film-review mode: analyzing an uploaded video
+  _analysisUrl: null,
   mode: "frame",          // 'frame' | 'flight' | 'result'
   session: null,          // { swings:[], count, maxDist, hr, bestEV }
   lastLevel: 0,
@@ -1156,6 +1158,51 @@ function setLive(on) {
   if (state.mode === "frame") $("#sensorStatus").textContent = sensorReadyText();
 }
 
+/* -------------------- Video film-review mode -------------------- */
+async function startAnalysis(file) {
+  const player = currentPlayer();
+  if (!player) { alert("Pick or add a player first!"); return; }
+  const url = URL.createObjectURL(file);
+  state._analysisUrl = url;
+  showScreen("gameScreen");
+  $("#gamePlayerName").textContent = player.name;
+  $("#gameParkName").textContent = BALLPARKS[state.parkKey].name + " · film review";
+  if (!stadium) stadium = new Stadium(stadiumCanvas());
+  stadium.resize();
+  newSession();
+  state.analyzing = true; state.live = false; state.mode = "frame";
+  state.lastPose = null; state.lastDets = [];
+
+  const cam = document.getElementById("cam");
+  cam.srcObject = null;
+  cam.src = url;
+  cam.muted = false; cam.loop = true; cam.controls = false;   // loop so it's easy to catch contact
+  cam.setAttribute("playsinline", "");
+  cam.play().catch(() => {});
+
+  $("#swingBtn").style.display = "none";
+  $("#goLiveBtn").style.display = "none";
+  $("#markBtn").style.display = "block";
+  $("#sensorStatus").textContent = "🎞️ Film review — tap MARK HIT at contact";
+
+  state.replay = new ReplayRecorder(cam);
+  if (typeof PoseSensor !== "undefined") {
+    state.pose = new PoseSensor(cam);
+    state.pose.onStatus = (s) => { if (state.mode === "frame") $("#sensorStatus").textContent = s; };
+    state.pose.onPose = (data) => { state.lastPose = data; if (state.mode === "frame") renderFrameHUD(); };
+    const ok = await state.pose.load();
+    if (ok) state.pose.start(); else state.pose = null;
+    if (state.mode === "frame") $("#sensorStatus").textContent = "🎞️ Film review — tap MARK HIT at contact";
+  }
+}
+
+function markHit() {
+  if (state.mode !== "frame" || !state.analyzing) return;
+  const vision = state.pose ? state.pose.snapshot() : null;
+  // footage has no net → estimated EV from the swing (pose) or a default
+  playFlight(computeHit(currentPlayer(), BALLPARKS[state.parkKey], { vision, peak: vision ? undefined : 0.6 }));
+}
+
 function rearmSensors() {
   if (!state.sensorOn || !state.live) return;
   const mode = state.detectMode;
@@ -1197,6 +1244,13 @@ function manualSwing() {
 
 function endGame() {
   if (state.anim) cancelAnimationFrame(state.anim);
+  if (state.analyzing) {
+    const cam = document.getElementById("cam");
+    cam.pause(); cam.removeAttribute("src"); cam.loop = false; cam.muted = true; cam.load();
+    if (state._analysisUrl) { URL.revokeObjectURL(state._analysisUrl); state._analysisUrl = null; }
+    state.analyzing = false;
+    $("#markBtn").style.display = "none";
+  }
   if (state.sensor) state.sensor.stop();
   if (state.pose) state.pose.stop();
   if (state.aiv) state.aiv.stop();
@@ -1380,5 +1434,12 @@ function boot() {
   $("#progressBtn").addEventListener("click", openStats);
   $("#statsBackBtn").addEventListener("click", () => { showScreen("setupScreen"); renderPlayerList(); });
   $("#goLiveBtn").addEventListener("click", () => setLive(!state.live));
+  $("#markBtn").addEventListener("click", markHit);
+  $("#analyzeBtn").addEventListener("click", () => $("#videoFile").click());
+  $("#videoFile").addEventListener("change", (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (f) startAnalysis(f);
+    e.target.value = "";   // allow re-picking the same file
+  });
 }
 document.addEventListener("DOMContentLoaded", boot);
