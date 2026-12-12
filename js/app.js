@@ -17,6 +17,7 @@ const state = {
   ballKey: "baseball",
   batKey: "usssa",
   sensor: null,           // audio (SwingSensor)
+  replay: null,           // rolling frame buffer for slow-mo swing replay
   pose: null,             // skeletal pose tracking (PoseSensor / MoveNet)
   aiv: null,              // object detection (AIVision / COCO-SSD) — reserved for ball stage
   sensorOn: false,
@@ -686,6 +687,39 @@ class Stadium {
     }
   }
 
+  // One frame of the slow-mo swing replay: the stored camera frame (cover-fit)
+  // with the bat/wrist path drawn up to this moment, plus a SLO-MO badge.
+  drawReplayFrame(clip, idx) {
+    const { ctx, W, H } = this;
+    const fr = clip[idx]; if (!fr) return;
+    const c = fr.canvas, vw = c.width, vh = c.height;
+    const scale = Math.max(W / vw, H / vh);
+    const dw = vw * scale, dh = vh * scale, ox = (W - dw) / 2, oy = (H - dh) / 2;
+    ctx.clearRect(0, 0, W, H);
+    ctx.drawImage(c, ox, oy, dw, dh);
+    // bat path so far (normalized → cover rect)
+    const p = fr.path;
+    if (p && p.length > 1) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(140,198,63,0.95)"; ctx.lineWidth = 4;
+      ctx.shadowColor = "rgba(140,198,63,0.9)"; ctx.shadowBlur = 10;
+      ctx.beginPath();
+      p.forEach((pt, i) => { const X = ox + pt.x * dw, Y = oy + pt.y * dh; i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); });
+      ctx.stroke();
+      const tip = p[p.length - 1];
+      ctx.fillStyle = "#ffd400";
+      ctx.beginPath(); ctx.arc(ox + tip.x * dw, oy + tip.y * dh, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+    // badge
+    ctx.fillStyle = "rgba(5,10,18,.72)"; ctx.fillRect(0, 0, W, 34);
+    ctx.fillStyle = "#8cc63f"; ctx.font = "900 15px system-ui, sans-serif"; ctx.textAlign = "left";
+    ctx.fillText("⏪ SLO-MO · BAT PATH", 12, 23);
+    ctx.fillStyle = "#8aa0bd"; ctx.textAlign = "right";
+    ctx.font = "600 11px system-ui, sans-serif";
+    ctx.fillText("tap ‹ Back to exit", W - 12, 22);
+  }
+
   drawBall(park, worldPt, trail) {
     this.drawStadium(park);
     const { ctx } = this;
@@ -717,6 +751,53 @@ class Stadium {
       ctx.beginPath(); ctx.arc(s.x, s.y, r, -0.5, 1.2); ctx.stroke();
     }
   }
+}
+
+/* ------------------ Slow-mo swing replay buffer ------------------ */
+// Rolling buffer of recent downscaled camera frames + the (normalized) bat/
+// wrist path, so after a hit we can replay the actual swing in slow motion.
+class ReplayRecorder {
+  constructor(video, { w = 240, maxFrames = 40, minGapMs = 50 } = {}) {
+    this.video = video;
+    this.w = w; this.maxFrames = maxFrames; this.minGapMs = minGapMs;
+    this.pool = []; this.frames = []; this.head = 0; this._last = 0; this.h = 0;
+  }
+  capture(path) {
+    const v = this.video;
+    if (!v || v.readyState < 2 || !v.videoWidth) return;
+    const now = performance.now();
+    if (now - this._last < this.minGapMs) return;
+    this._last = now;
+    this.h = Math.round(this.w * v.videoHeight / v.videoWidth);
+    let c = this.pool[this.head];
+    if (!c) { c = document.createElement("canvas"); this.pool[this.head] = c; }
+    c.width = this.w; c.height = this.h;
+    try { c.getContext("2d").drawImage(v, 0, 0, this.w, this.h); } catch { return; }
+    // store path normalized to the video frame so it maps onto any draw size
+    const np = (path || []).map(p => ({ x: p.x / v.videoWidth, y: p.y / v.videoHeight }));
+    this.frames.push({ canvas: c, path: np });
+    if (this.frames.length > this.maxFrames) this.frames.shift();
+    this.head = (this.head + 1) % this.maxFrames;
+  }
+  clip() { return this.frames.slice(); }
+  clear() { this.frames = []; }
+}
+
+function playReplay(done) {
+  const clip = state.replay ? state.replay.clip() : null;
+  if (!clip || clip.length < 5) { done(); return; }
+  state.mode = "replay";
+  let i = 0, last = null;
+  const frameDur = 95;  // ms/frame → slow playback of ~20fps capture
+  function step(ts) {
+    if (state.mode !== "replay") return;   // bailed out (back pressed)
+    if (last === null) last = ts;
+    if (ts - last >= frameDur) { i++; last = ts; }
+    if (i >= clip.length) { done(); return; }
+    stadium.drawReplayFrame(clip, i);
+    state.anim = requestAnimationFrame(step);
+  }
+  state.anim = requestAnimationFrame(step);
 }
 
 /* --------------------- Flight animation -------------------------- */
@@ -761,12 +842,15 @@ function finishFlight(hit) {
   recordSwing(hit);
   if (hit.result.hr) { fireworks(); playDing(true); } else { playDing(false); }
   showResult(hit);
-  // hold on the landing for a moment, then return to live framing
+  // hold on the landing, then play the slow-mo swing replay, then go live again
   setTimeout(() => {
-    state.mode = "frame";
     hideResult();
-    rearmSensors();
-  }, 3200);
+    playReplay(() => {
+      state.mode = "frame";
+      if (state.replay) state.replay.clear();
+      rearmSensors();
+    });
+  }, 2600);
 }
 
 /* ------------------------- Sound FX ------------------------------ */
@@ -933,6 +1017,11 @@ function renderFrameHUD() {
   if (state.pose) ai = { pose: state.lastPose, dets: state.lastDets, video: cam };
   else if (state.aiv) ai = { dets: state.lastDets, batPath: state.lastBatPath, video: cam };
   stadium.drawFrameHUD(state.lastLevel, state.detectMode, ai);
+  // feed the slow-mo buffer with the live frame + current bat path
+  if (state.replay && state.mode === "frame") {
+    const wp = (state.lastPose && state.lastPose.wristPath) || [];
+    state.replay.capture(wp);
+  }
   updateDiag();
 }
 
@@ -1007,6 +1096,7 @@ async function startGame() {
   try {
     await state.sensor.start(document.getElementById("cam"));
     state.sensorOn = true;
+    state.replay = new ReplayRecorder(document.getElementById("cam"));
     if (useSound) state.sensor.arm(); else state.sensor.disarm();
 
     if (useAI && typeof PoseSensor !== "undefined") {
@@ -1081,7 +1171,8 @@ function endGame() {
   if (state.sensor) state.sensor.stop();
   if (state.pose) state.pose.stop();
   if (state.aiv) state.aiv.stop();
-  state.sensor = null; state.pose = null; state.aiv = null;
+  if (state.replay) state.replay.clear();
+  state.sensor = null; state.pose = null; state.aiv = null; state.replay = null;
   state.lastPose = null;
   state.sensorOn = false;
   showScreen("setupScreen");
