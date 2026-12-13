@@ -25,6 +25,8 @@ const state = {
   live: false,            // user has tapped START HITTING (else skeleton-only, no hits)
   analyzing: false,       // film-review mode: analyzing an uploaded video
   _analysisUrl: null,
+  ballWatch: null,        // ball-off-tee contact detector
+  awaitBall: false,       // waiting for the user to tap the ball on the tee
   mode: "frame",          // 'frame' | 'flight' | 'result'
   session: null,          // { swings:[], count, maxDist, hr, bestEV }
   lastLevel: 0,
@@ -250,6 +252,7 @@ class Stadium {
       } else {
         this._drawAI(ai.dets || [], ai.batPath || [], ai.video);
       }
+      if (ai.ballWatch) this._drawBallWatch(ai.ballWatch, ai.video, ai.awaitBall);
     }
 
     // VU meter (modes that listen)
@@ -307,6 +310,31 @@ class Stadium {
     const w = ctx.measureText(text).width + 8;
     ctx.fillStyle = color; ctx.fillRect(x, Math.max(0, y - 14), w, 13);
     ctx.fillStyle = "#07120a"; ctx.fillText(text, x + 4, Math.max(10, y - 4));
+  }
+
+  // The locked ball marker (ball-off-tee trigger) + the "tap the ball" prompt.
+  _drawBallWatch(bw, video, awaitBall) {
+    const { ctx, W, H } = this;
+    if (awaitBall) {
+      const txt = "👆 Tap the ball on the tee";
+      ctx.font = "900 16px system-ui, sans-serif"; ctx.textAlign = "center";
+      const w = ctx.measureText(txt).width + 28, x = W / 2 - w / 2, y = H * 0.4;
+      ctx.fillStyle = "rgba(5,10,18,.82)"; this._roundRect(ctx, x, y, w, 40, 10); ctx.fill();
+      ctx.fillStyle = "#ffd400"; ctx.fillText(txt, W / 2, y + 26);
+      return;
+    }
+    if (!bw.locked) return;
+    const vw = video.videoWidth, vh = video.videoHeight; if (!vw) return;
+    const scale = Math.max(W / vw, H / vh), dw = vw * scale, dh = vh * scale;
+    const ox = (W - dw) / 2, oy = (H - dh) / 2;
+    const cx = ox + bw.nx * dw, cy = oy + bw.ny * dh;
+    const ready = !!bw.baseline;
+    ctx.save();
+    ctx.strokeStyle = ready ? "rgba(140,198,63,0.95)" : "rgba(255,212,0,0.9)";
+    ctx.lineWidth = 3; ctx.shadowColor = ctx.strokeStyle; ctx.shadowBlur = 8;
+    ctx.beginPath(); ctx.arc(cx, cy, 20, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+    this._tag(ctx, ready ? "BALL ✓" : "locking…", cx - 20, cy - 20, ready ? "#8cc63f" : "#ffd400");
   }
 
   // Draw the MoveNet skeleton + red batter box + lime bat (wrist) path.
@@ -757,6 +785,66 @@ class Stadium {
   }
 }
 
+/* ------------------ Ball-off-tee contact trigger ----------------- */
+// Watches a small region at the ball's location. A real hit makes the ball
+// LEAVE that spot — a sustained change there = contact. Body/bat motion
+// elsewhere is ignored, and a hand/bat briefly passing through is rejected by
+// requiring the change to persist (the ball doesn't come back; a hand does).
+class BallWatch {
+  constructor(video) {
+    this.video = video;
+    this.w = 160;
+    this.c = document.createElement("canvas");
+    this.ctx = this.c.getContext("2d", { willReadFrequently: true });
+    this.nx = 0; this.ny = 0; this.roi = 9;
+    this.armed = false; this.locked = false;
+    this.baseline = null; this._lastM = null; this._stable = 0;
+    this._pending = null; this.lastAt = 0;
+    this.onContact = null;
+    this._raf = null;
+  }
+  lock(nx, ny) { this.nx = nx; this.ny = ny; this.locked = true; this.armed = true; this.baseline = null; this._stable = 0; this._pending = null; }
+  start() { if (!this._raf) this._loop(); }
+  stop() { this.armed = false; if (this._raf) cancelAnimationFrame(this._raf); this._raf = null; }
+  _loop() { this._tick(performance.now()); this._raf = requestAnimationFrame(() => this._loop()); }
+  _sample() {
+    const v = this.video; if (!v || !v.videoWidth) return null;
+    const h = Math.round(this.w * v.videoHeight / v.videoWidth);
+    this.c.width = this.w; this.c.height = h;
+    try { this.ctx.drawImage(v, 0, 0, this.w, h); } catch { return null; }
+    const cx = Math.round(this.nx * this.w), cy = Math.round(this.ny * h), r = this.roi;
+    let d; try { d = this.ctx.getImageData(Math.max(0, cx - r), Math.max(0, cy - r), r * 2, r * 2).data; } catch { return null; }
+    let R = 0, G = 0, B = 0, n = 0;
+    for (let i = 0; i < d.length; i += 4) { R += d[i]; G += d[i + 1]; B += d[i + 2]; n++; }
+    return n ? { r: R / n, g: G / n, b: B / n } : null;
+  }
+  _diff(m, b) { return Math.abs(m.r - b.r) + Math.abs(m.g - b.g) + Math.abs(m.b - b.b); }
+  _tick(t) {
+    if (!this.armed || !this.locked) return;
+    const m = this._sample(); if (!m) return;
+    if (!this.baseline) {                       // settle, then lock baseline (ball on tee)
+      if (this._lastM && this._diff(m, this._lastM) < 16) this._stable++; else this._stable = 0;
+      this._lastM = m;
+      if (this._stable > 5) { this.baseline = { ...m }; }
+      return;
+    }
+    const diff = this._diff(m, this.baseline);
+    // after a hit, wait until a new ball is placed (ROI back near baseline) before re-arming
+    if (this._needReset) { if (diff < 30) this._needReset = false; this._pending = null; return; }
+    if (!this._pending) {
+      if (diff > 46) this._pending = { t };
+    } else if (t - this._pending.t > 200) {      // changed and STILL changed → ball gone
+      this._pending = null;
+      if (diff > 46 && t - this.lastAt > 1200) {
+        this.lastAt = t; this._needReset = true;  // don't fire again until a new ball is placed
+        if (this.onContact) this.onContact();
+      }
+    } else if (diff <= 46) {
+      this._pending = null;                      // transient (hand/bat passed) — ignore
+    }
+  }
+}
+
 /* ------------------ Slow-mo swing replay buffer ------------------ */
 // Rolling buffer of recent downscaled camera frames + the (normalized) bat/
 // wrist path, so after a hit we can replay the actual swing in slow motion.
@@ -980,7 +1068,7 @@ const SENSITIVITY = {
 };
 
 const DETECT_MODES = [
-  { key: "ai", emoji: "🤖", name: "AI Auto — See + Hear (RECOMMENDED)", desc: "Tracks your skeleton + bat path and FIRES THE HIT FROM YOUR SWING — works even when the iOS mic delivers nothing. If the net mic-timing works too, you also get measured exit velo." },
+  { key: "ai", emoji: "🤖", name: "AI Auto — Tee cam (RECOMMENDED)", desc: "Tracks your skeleton + bat path. Tap START HITTING, then tap the ball on the tee — it fires the instant the ball LEAVES the tee (precise, no false triggers). SWING button is a backup." },
   { key: "sound", emoji: "🔊", name: "Sound only", desc: "Just listens for the crack. Fast on any phone, no AI download." },
   { key: "manual", emoji: "👆", name: "Manual tap", desc: "No mic or AI — tap the SWING button to simulate a hit. Great for demos." },
 ];
@@ -1018,7 +1106,7 @@ function statusText(mode) {
   if (mode === "manual") return "👆 Tap SWING to hit";
   if (!state.live) return (mode === "ai") ? "🦴 Skeleton + bat path · tap START HITTING" : "⏸ Paused · tap START HITTING";
   const net = state.sensor && state.sensor.listenNet;
-  if (mode === "ai") return "🟢 LIVE — take your swings!";
+  if (mode === "ai") return state.awaitBall ? "👆 Tap the ball on the tee to lock it" : "🟢 LIVE — swing away!";
   return net ? "🟢 LIVE — swing into the net!" : "🟢 LIVE — listening for the crack!";
 }
 
@@ -1028,6 +1116,7 @@ function renderFrameHUD() {
   let ai = null;
   if (state.pose) ai = { pose: state.lastPose, dets: state.lastDets, video: cam };
   else if (state.aiv) ai = { dets: state.lastDets, batPath: state.lastBatPath, video: cam };
+  if (ai) { ai.ballWatch = state.ballWatch; ai.awaitBall = state.awaitBall; }
   stadium.drawFrameHUD(state.lastLevel, state.detectMode, ai);
   // feed the slow-mo buffer with the live frame + current bat path
   if (state.replay && state.mode === "frame") {
@@ -1060,8 +1149,18 @@ function updateDiag() {
   if (state.pose) {
     const kps = state.lastPose && state.lastPose.keypoints || [];
     const seen = kps.filter(k => (k.score || 0) > 0.3).length;
-    lines.push("🦴 pose " + (seen ? '<b class="ok">tracking</b> ' + seen + "/17" : '<span class="bad">no body seen</span>')
-      + (state.pose.armed ? ' · <b class="ok">swing-trigger ON</b>' : " · (tap START HITTING)"));
+    lines.push("🦴 pose " + (seen ? '<b class="ok">tracking</b> ' + seen + "/17" : '<span class="bad">no body seen</span>'));
+  }
+  // ball-off-tee trigger status
+  if (state.ballWatch) {
+    const bw = state.ballWatch;
+    let bl = "⚾ trigger: ";
+    if (!state.live) bl += "paused (tap START HITTING)";
+    else if (state.awaitBall) bl += '<span class="bad">tap the ball</span>';
+    else if (!bw.locked) bl += "no ball";
+    else if (!bw.baseline) bl += "<b>locking…</b>";
+    else bl += '<b class="ok">armed — ball-off-tee</b>';
+    lines.push(bl);
   } else if (state.detectMode === "ai") {
     lines.push('🦴 pose <span class="bad">not loaded</span>');
   }
@@ -1097,7 +1196,7 @@ async function startGame() {
 
   // Enter skeleton-only (no hits) until the user taps START HITTING.
   state.live = false;
-  $("#swingBtn").style.display = (mode === "manual") ? "block" : "none";
+  $("#swingBtn").style.display = (mode === "manual" || mode === "ai") ? "block" : "none";  // SWING = backup in AI
   $("#goLiveBtn").style.display = (mode === "manual") ? "none" : "block";
 
   // One getUserMedia (SwingSensor) provides both the camera feed and the mic.
@@ -1112,6 +1211,9 @@ async function startGame() {
     await state.sensor.start(document.getElementById("cam"));
     state.sensorOn = true;
     state.replay = new ReplayRecorder(document.getElementById("cam"));
+    state.ballWatch = new BallWatch(document.getElementById("cam"));
+    state.ballWatch.onContact = () => onVisionSwing(state.pose ? state.pose.snapshot() : null);
+    state.ballWatch.start();
     state.sensor.applySensitivity(SENSITIVITY[state.sensitivity]);
     state.sensor.disarm();   // stays disarmed until the user taps START HITTING
 
@@ -1152,11 +1254,14 @@ function setLive(on) {
   if (state.live) {
     const m = state.detectMode;
     if ((m === "ai" || m === "sound") && state.mode === "frame" && state.sensor) state.sensor.arm();
-    if (state.pose) state.pose.armed = true;   // visual swing detection on
+    // AI mode fires on the BALL leaving the tee (precise). Ask for the tap.
+    if (m === "ai") { state.awaitBall = !(state.ballWatch && state.ballWatch.locked); }
+    if (state.pose) state.pose.armed = false;  // swing auto-trigger off (it over-fired)
     btn.textContent = "⏸ PAUSE"; btn.classList.add("live");
   } else {
     if (state.sensor) state.sensor.disarm();
     if (state.pose) state.pose.armed = false;
+    state.awaitBall = false;
     btn.textContent = "▶︎ START HITTING"; btn.classList.remove("live");
   }
   if (state.mode === "frame") $("#sensorStatus").textContent = sensorReadyText();
@@ -1205,6 +1310,23 @@ function markHit() {
   const vision = state.pose ? state.pose.snapshot() : null;
   // footage has no net → estimated EV from the swing (pose) or a default
   playFlight(computeHit(currentPlayer(), BALLPARKS[state.parkKey], { vision, peak: vision ? undefined : 0.6 }));
+}
+
+// Tap on the video to lock the ball's spot (ball-off-tee trigger).
+function onGameTap(e) {
+  if (!state.awaitBall || !state.ballWatch || !stadium) return;
+  const cam = document.getElementById("cam");
+  const vw = cam.videoWidth, vh = cam.videoHeight; if (!vw) return;
+  const rect = document.getElementById("stadium").getBoundingClientRect();
+  const t0 = e.touches && e.touches[0] ? e.touches[0] : e;
+  const px = t0.clientX - rect.left, py = t0.clientY - rect.top;
+  const W = stadium.W, H = stadium.H;
+  const scale = Math.max(W / vw, H / vh), dw = vw * scale, dh = vh * scale;
+  const ox = (W - dw) / 2, oy = (H - dh) / 2;
+  const nx = clamp((px - ox) / dw, 0, 1), ny = clamp((py - oy) / dh, 0, 1);
+  state.ballWatch.lock(nx, ny);
+  state.awaitBall = false;
+  $("#sensorStatus").textContent = "🟢 LIVE — ball locked · swing away!";
 }
 
 function rearmSensors() {
@@ -1269,8 +1391,10 @@ function endGame() {
   if (state.sensor) state.sensor.stop();
   if (state.pose) state.pose.stop();
   if (state.aiv) state.aiv.stop();
+  if (state.ballWatch) state.ballWatch.stop();
   if (state.replay) state.replay.clear();
-  state.sensor = null; state.pose = null; state.aiv = null; state.replay = null;
+  state.awaitBall = false;
+  state.sensor = null; state.pose = null; state.aiv = null; state.ballWatch = null; state.replay = null;
   state.lastPose = null;
   state.sensorOn = false;
   showScreen("setupScreen");
@@ -1450,6 +1574,7 @@ function boot() {
   $("#statsBackBtn").addEventListener("click", () => { showScreen("setupScreen"); renderPlayerList(); });
   $("#goLiveBtn").addEventListener("click", () => setLive(!state.live));
   $("#markBtn").addEventListener("click", markHit);
+  $("#stadium").addEventListener("click", onGameTap);
   $("#analyzeBtn").addEventListener("click", () => $("#videoFile").click());
   $("#videoFile").addEventListener("change", (e) => {
     const f = e.target.files && e.target.files[0];
